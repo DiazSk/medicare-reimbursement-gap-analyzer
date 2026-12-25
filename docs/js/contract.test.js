@@ -455,3 +455,18 @@ test("the nav ships exactly one current link and the spy can move it", () => {
     "nav.js must be the thing that moves it");
 });
 
+
+test("no page repeats a claim the 2026-12 corrections retired", () => {
+  /* Each of these was published and wrong. The browser queries aggregates, the rows
+     are provider-service summaries rather than claims, and Part B drugs are billed
+     by a provider rather than prescribed. The Corrections block may quote them. */
+  const strip = (h) => h.replace(/<!--CORRECTIONS_START-->[\s\S]*<!--CORRECTIONS_END-->/, "");
+  const read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
+  const text = [strip(read("index.html")), read("explore.html"),
+                read("js/panels.js"), read("js/live.js")].join("\n");
+  for (const bad of [/claim rows/i, /prescribers/i, /patients pay <em>less/i,
+                     /querying 9\.66M rows/i, /functionally extinct/i,
+                     /Every one of the 9,660,252/, /1,130/]) {
+    assert.doesNotMatch(text, bad);
+  }
+});

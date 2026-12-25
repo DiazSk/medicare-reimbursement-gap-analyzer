@@ -66,7 +66,7 @@
         <rect x="56" y="244" width="144" height="64" rx="6" fill="#f5f4f6" stroke="#6b6d72" stroke-width="1"/>
         <rect x="64" y="250" width="40" height="12" rx="2" fill="none" stroke="#6b6d72" stroke-opacity="0.40" stroke-width="0.8"/>
         <text x="84" y="259" fill="#6b6d72" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">SOURCE</text>
-        <text x="128" y="282" fill="#16181a" font-size="12" font-weight="600" font-family="'Schibsted Grotesk', sans-serif" text-anchor="middle">CMS 2023 claims</text>
+        <text x="128" y="282" fill="#16181a" font-size="12" font-weight="600" font-family="'Schibsted Grotesk', sans-serif" text-anchor="middle">CMS 2023 file</text>
         <text x="128" y="298" fill="#4f5156" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">3.06 GB · public domain</text>
 
         <!-- PySpark (local compute) -->

@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Explore — Medicare Reimbursement Gap</title>
-<meta name="description" content="Query 9.66M rows of CMS Medicare physician claims in your browser.">
-<link rel="stylesheet" href="css/dash.css?v=110ef8b1">
+<meta name="description" content="Run SQL in your browser over tables aggregated from 9.66M CMS Medicare provider-service records.">
+<link rel="stylesheet" href="css/dash.css?v=1524c3cd">
 </head>
 <body>
 <div class="wrap">
@@ -13,7 +13,7 @@
 <header class="page">
   <div>
     <h1>Explore the data</h1>
-    <p class="sub">Every one of the 9,660,252 CMS claim rows, queried in your browser.
+    <p class="sub">Run SQL over tables aggregated from all 9,660,252 CMS provider-service records.
       Nothing is sent to a server — DuckDB runs locally in WebAssembly.</p>
     <p class="prov"><a href="index.html">← Back to the findings</a></p>
   </div>
@@ -25,8 +25,8 @@
   <p class="why">DuckDB runs entirely in your browser — nothing is uploaded. Two tables are
     registered, both views read by HTTP range request rather than downloaded whole:
     <code>cube_full</code> (863,230 rows — every dimension plus <code>hcpcs_cd</code> and the
-    six <code>Tot_*_sum</code> measures) and <code>providers</code> (1,396,961 rows, NPI
-    grain). Measure columns are summed and suffixed <code>_sum</code>.</p>
+    six <code>Tot_*_sum</code> measures) and <code>providers</code> (1,396,961 rows,
+    one per NPI, participation flag and drug flag). Measure columns are summed and suffixed <code>_sum</code>.</p>
   <div class="filters">
     <div class="f wide">
       <label for="sqlText">SQL query</label>

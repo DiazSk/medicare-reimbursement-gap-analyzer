@@ -156,13 +156,12 @@ def _(dim_provider, mo, ruca_filter, specialty_filter, state_filter):
         total_pymt   = float(df["total_mdcr_pymt"].sum())
         total_svcs   = int(df["total_services"].sum())
         n_npis       = int(df["npi"].nunique())
-        non_par_pct  = (1 - df["is_participating"].mean()) * 100
         median_codes = int(df["n_distinct_hcpcs"].median())
         kpi_view = mo.md(
             f"""
-            |  💵 Medicare Allowed  |  📦 Services  |  👤 Providers  |  🚩 Non-Par %  |  🧾 Median Codes / NPI  |
-            |:---:|:---:|:---:|:---:|:---:|
-            |  **${total_pymt/1e9:,.2f}B**  |  **{total_svcs:,}**  |  **{n_npis:,}**  |  **{non_par_pct:,.1f}%**  |  **{median_codes}**  |
+            |  💵 Medicare Paid  |  📦 Services  |  👤 Providers  |  🧾 Median Codes / NPI  |
+            |:---:|:---:|:---:|:---:|
+            |  **${total_pymt/1e9:,.2f}B**  |  **{total_svcs:,}**  |  **{n_npis:,}**  |  **{median_codes}**  |
             """
         )
     kpi_view
@@ -245,7 +244,7 @@ def _(geo_arbitrage, mo, pd, px, theme):
 def _(mo):
     mo.md("""
     ---
-    ## 📋 Hero #2 — Non-Participating Premium
+    ## 📋 Hero #2 — Billed-minus-paid gap by participation
     """)
     return
 
@@ -268,8 +267,8 @@ def _(go, mo, non_par_premium, theme):
                 line=dict(width=2),
                 marker=dict(size=8),
             ))
-        fig3.update_layout(showlegend=False, yaxis_title="Patient exposure ($/bene)")
-        theme.apply_theme(fig3, title="Patient out-of-pocket: assignment vs non-par (top 12 specialties)")
+        fig3.update_layout(showlegend=False, yaxis_title="Billed minus paid ($/bene-proxy)")
+        theme.apply_theme(fig3, title="List-price gap, not a patient bill: participating vs non-participating records (top 12)")
         view3 = mo.ui.plotly(fig3)
     view3
     return

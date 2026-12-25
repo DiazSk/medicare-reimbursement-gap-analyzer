@@ -123,10 +123,9 @@
 
     const credRows = await once("credentials", credentialCells);
     const site = await once("site", siteCells);
-    // Hero 2's reading line quotes the national participation scalars, which are
-    // PROVIDER grain -- the one thing cohorts' 'h2p' exists for. National on
-    // purpose: the sentence is a national claim and reads identically in static
-    // mode, where no filter moves it either.
+    // Kept only for the console KPI hook below. No page text quotes these: CMS sets
+    // the participation flag per provider x procedure x setting, so a count of
+    // "non-participating providers" is not something this file can support.
     const par = await once("participation", () => E().query(`
       SELECT SUM(CASE WHEN k2 = 'False' THEN n_providers ELSE 0 END) AS nonpar_providers,
              SUM(CASE WHEN k2 = 'True'  THEN n_providers ELSE 0 END) AS par_providers,
@@ -163,8 +162,8 @@
       siteBarNeg: site.slice().sort((a, b) => a.savings - b.savings).slice(0, 12),
       siteStats: {
         n_codes: site.length,
-        f_gt_o: site.filter((r) => r.ratio > 1).length,
-        o_gt_f: site.filter((r) => r.ratio < 1).length,
+        f_gt_o: site.filter((r) => r.f_pymt > r.o_pymt).length,
+        o_gt_f: site.filter((r) => r.f_pymt < r.o_pymt).length,
         pos: site.filter((r) => r.savings > 0).reduce((a, r) => a + r.savings, 0),
         neg: site.filter((r) => r.savings < 0).reduce((a, r) => a + r.savings, 0),
         net: site.reduce((a, r) => a + r.savings, 0),
@@ -212,7 +211,7 @@
       WHERE hcpcs IN (${shared}) OR hcpcs IN (SELECT hcpcs FROM top_rest)`);
   }
 
-  /* Hero 5 -- >= 1000 services on BOTH sides, per the mart. `desc` is empty
+  /* Hero 5 -- >= 1000 services on BOTH sides, compared at the cent, per the mart. `desc` is empty
      because no tiered cube carries HCPCS descriptions, and hero 5's tooltips
      call .slice() on it. */
   function siteCells() {
@@ -225,7 +224,8 @@
                SUM(CASE WHEN place_of_srvc='O' THEN Tot_Srvcs_sum END)         AS o_svcs
         FROM cube_code GROUP BY 1
       )
-      SELECT hcpcs, '' AS desc, f_tot / f_svcs AS f_pymt, o_tot / o_svcs AS o_pymt, f_svcs,
+      SELECT hcpcs, '' AS desc, ROUND(f_tot / f_svcs, 2) AS f_pymt,
+             ROUND(o_tot / o_svcs, 2) AS o_pymt, f_svcs,
              (f_tot / f_svcs) / NULLIF(o_tot / o_svcs, 0) AS ratio,
              ((f_tot / f_svcs) - (o_tot / o_svcs)) * f_svcs AS savings
       FROM per_code WHERE f_svcs >= 1000 AND o_svcs >= 1000`);
@@ -323,11 +323,14 @@
       // Lorenz curve responds to State and Specialty, this bar cannot, because
       // cube_code has neither column.
       jcodeTop: await once("jcode", () => E().query(`
-        SELECT hcpcs_cd AS hcpcs, '' AS desc,
-               SUM(Tot_Mdcr_Pymt_Amt_sum) AS pymt,
-               SUM(Tot_Srvcs_sum) AS providers
-        FROM cube_code WHERE is_drug
-        GROUP BY 1 ORDER BY pymt DESC LIMIT 25`)),
+        -- cohorts grain h4 is code x credential tier and an NPI has exactly one
+        -- tier, so summing it over tiers is an exact distinct-provider count.
+        SELECT c.hcpcs, '' AS desc, c.pymt, n.providers
+        FROM (SELECT hcpcs_cd AS hcpcs, SUM(Tot_Mdcr_Pymt_Amt_sum) AS pymt
+              FROM cube_code WHERE is_drug GROUP BY 1) c
+        LEFT JOIN (SELECT k1 AS hcpcs, SUM(n_providers) AS providers
+                   FROM cohorts WHERE grain = 'h4' GROUP BY 1) n USING (hcpcs)
+        ORDER BY c.pymt DESC LIMIT 25`)),
     };
   }
 
@@ -367,7 +370,7 @@
      - A failing source REJECTS. Swallowing it here also swallowed it on the
        toggle's awaited enable path, so the toggle's own catch -- which exists to
        roll back to the summary -- never ran and the page sat there reading
-       "Live — querying 9.66M rows in your browser" over static numbers. The
+       "Live" over static numbers. The
        fire-and-forget call sites swallow for themselves; this does not do it for
        them. Pending paints survive a rejection, so the next successful request
        still satisfies them. */

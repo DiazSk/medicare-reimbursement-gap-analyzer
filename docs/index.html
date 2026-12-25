@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Medicare Reimbursement Gap Analyzer — CMS 2023</title>
-<meta name="description" content="Five billing-anomaly insights from 9.66M rows of CMS Medicare physician claims, built on a Bronze/Silver/Gold lakehouse with PySpark and Delta Lake.">
+<meta name="description" content="Five questions about what Medicare pays, asked of 9.66M CMS provider-service records through a Bronze/Silver/Gold lakehouse in PySpark and Delta Lake.">
 <!-- No charting library: every chart is hand-drawn SVG from js/svg.js. The static narrative
      has zero external dependencies. DuckDB still comes from jsdelivr, but only on demand,
      and explore mode degrades politely without it. -->
-<link rel="stylesheet" href="css/dash.css?v=110ef8b1">
+<link rel="stylesheet" href="css/dash.css?v=1524c3cd">
 </head>
 <body>
 <header class="bar"><div class="wrap">
@@ -43,7 +43,7 @@
   <div class="f">
     <label for="fLive">Data source</label>
     <button class="toggle" id="fLive" type="button" aria-pressed="false">
-      Explore the full dataset
+      Switch to live queries
     </button>
     <span class="note" id="liveStatus"></span>
   </div>
@@ -59,9 +59,10 @@
 <header class="page">
   <div>
     <h1>The Medicare Reimbursement Gap</h1>
-    <p class="sub">Five billing anomalies hiding in Medicare's own published claims data —
-      where the same procedure, billed by a different provider, in a different place, or
-      under different letters after a name, costs a measurably different amount.</p>
+    <p class="sub">Five questions about what Medicare pays, asked of its own published
+      provider data: by place, by participation, by drug, by credential and by setting.
+      Several first answers were wrong, and <a href="#corrections">the corrections</a> are
+      part of the record.</p>
     <p class="prov" id="prov"></p>
     <p class="prov"><a href="explore.html">Explore the data yourself →</a></p>
   </div>
@@ -69,8 +70,8 @@
     <svg viewBox="0 0 120 120">
       <defs><path id="sealring" d="M60,60 m-45,0 a45,45 0 1,1 90,0 a45,45 0 1,1 -90,0"/></defs>
       <circle cx="60" cy="60" r="58" class="sealbg"/>
-      <text class="sealtext"><textPath href="#sealring" startOffset="0"
-        >Every billing provider &middot; Complete enumeration &middot; CMS CY2023 &middot; </textPath></text>
+      <text class="sealtext"><textPath href="#sealring" startOffset="0" textLength="281"
+        >Every published record &middot; Complete enumeration &middot; </textPath></text>
     </svg>
     <span class="sealctr"><b>Census</b><span>not a sample</span></span>
   </div>
@@ -83,10 +84,11 @@
 <section class="plate" id="pl1">
   <div class="eyebrow"><span class="n">Hero 01</span> Geographic arbitrage
     <span class="chip">Responds to: State · RUCA</span></div>
-  <h2 id="h1title">The same procedure costs more depending on the ZIP code it is billed from</h2>
+  <h2 id="h1title">Medicare pays more for the same service depending on where it is billed</h2>
   <p class="why">Medicare publishes both what it paid and a <em>standardized</em> amount that
-     strips out geographic adjustment. The gap between them is the geographic premium: the part
-     of the bill explained by location alone, not by the medicine.</p>
+     strips out geographic adjustment. The gap between them <em>is</em> that adjustment: the part
+     of the payment explained by location. Every state is compared on the same 50 high-volume
+     services.</p>
   <div class="split stacked">
     <div>
       <div class="tilemap" id="tilemap"></div>
@@ -102,7 +104,7 @@
     <div class="tblwrap"><table id="tGeo"></table></div>
   </details>
   <p class="read" id="h1read"></p>
-  <div class="pcap"><span>Pl. I &middot; Geographic premium per beneficiary-proxy &middot; Unit: state</span><span class="src">Source <code>gold_hero_geo_arbitrage</code> &middot; <code>04_gold_hero_marts.ipynb</code> cell 3</span></div>
+  <div class="pcap"><span>Pl. I &middot; Geographic premium per beneficiary-proxy, and as a rate &middot; Unit: state</span><span class="src">Source <code>gold_hero_geo_arbitrage</code> &middot; <code>04_gold_hero_marts.ipynb</code> cell 3</span></div>
 </section>
 
 <!-- HERO 2 -->
@@ -110,13 +112,17 @@
   <div class="eyebrow"><span class="n">Hero 02</span> The participation loophole
     <span class="chip">Responds to: Specialty</span>
     <span class="badge-reliability" id="badgeH2" hidden></span></div>
-  <h2>Medicare's non-participation loophole is functionally extinct — and where it survives,
-      patients pay <em>less</em></h2>
-  <p class="why">Participating providers accept Medicare's allowed amount as full payment;
-     non-participating providers may bill above it. That asymmetry should show up as higher
-     patient exposure (submitted charge minus Medicare payment, weighted by beneficiaries).
-     <strong>It does not.</strong> This panel reports what the data actually shows, including
-     against the hypothesis it was built to test.</p>
+  <h2>On matched services, the share Medicare leaves unpaid is the same whether or not the
+      record is participating</h2>
+  <p class="why">I expected non-participating providers to cost patients more.
+     <strong>This file cannot settle that.</strong> CMS sets the participation flag per provider,
+     procedure and setting, and marks it "Y" if even one of those claims was participating or
+     accepted assignment, so it does not say which <em>providers</em> participate. It also holds
+     nothing a patient was billed above the allowed amount. What it can compare is the part of
+     the allowed amount Medicare did not pay: within the same specialty, procedure and setting,
+     <strong>27.4%</strong> on non-participating records and <strong>27.1%</strong> on
+     participating ones. The charts show a weaker measure, billed charge minus Medicare
+     payment, and are kept because the small cohorts behind it are worth seeing.</p>
   <div class="split">
     <div class="chartbox tall" id="cNonPar"></div>
     <div class="chartbox tall" id="cNonParAbs"></div>
@@ -127,24 +133,26 @@
   </details>
   <p class="read" id="h2read"></p>
   <p class="read callout" id="h2caveat"></p>
-  <div class="pcap"><span>Pl. II &middot; Non-participation premium by specialty &middot; Unit: specialty</span><span class="src">Source <code>gold_hero_non_par_premium</code> &middot; <code>04_gold_hero_marts.ipynb</code> cell 5</span></div>
+  <div class="pcap"><span>Pl. II &middot; Billed-minus-paid gap by participation &middot; Unit: specialty</span><span class="src">Source <code>gold_hero_non_par_premium</code> &middot; <code>04_gold_hero_marts.ipynb</code> cell 5</span></div>
 </section>
 
 <!-- HERO 3 -->
 <section class="plate" id="pl3">
   <div class="eyebrow"><span class="n">Hero 03</span> Drug-spend concentration
     <span class="chip" id="chipH3">National</span></div>
-  <h2>Medicare's drug spending is concentrated in a very small number of prescribers</h2>
-  <p class="why">A Lorenz curve over every provider who billed a drug (J-code). The diagonal is
-     perfect equality; the distance below it is concentration. Gini runs 0 (all providers bill
-     equally) to 1 (one provider bills everything).</p>
+  <h2>Part B drug payments are concentrated in a very small number of billing providers</h2>
+  <p class="why">A Lorenz curve over every provider with a drug-flagged code in this file, vaccines
+     included. The diagonal is perfect equality; the distance below it is concentration. Gini
+     runs 0 (all providers bill equally) to 1 (one provider bills everything). These records
+     hold about <strong>59%</strong> of national Part B drug payments; the rest is withheld for
+     small patient counts, so this describes the published records, not all drug billing.</p>
   <div class="split">
     <div class="chartbox" id="cLorenz"></div>
     <div class="chartbox" id="cJcode"></div>
   </div>
   <details class="showtbl">
     <summary>Show tables</summary>
-    <p class="tcap">Share of drug spend held by the lowest-billing prescribers.</p>
+    <p class="tcap">Share of drug payments held by the lowest-billing providers.</p>
     <div class="tblwrap"><table id="tLorenz"></table></div>
     <p class="tcap">Largest drug codes by Medicare payment.</p>
     <div class="tblwrap"><table id="tJcode"></table></div>
@@ -157,11 +165,15 @@
 <section class="plate" id="pl4">
   <div class="eyebrow"><span class="n">Hero 04</span> The credentials markup cliff
     <span class="chip">National</span></div>
-  <h2>On identical office-visit codes, nurse practitioners and PAs submit <em>higher</em>
-      markups than physicians</h2>
-  <p class="why">Six shared evaluation-and-management codes that physicians, nurse practitioners
-     and physician assistants all bill. Markup ratio is the service-weighted submitted charge
-     divided by the Medicare allowed amount — how many times the allowed amount was asked for.</p>
+  <h2>Nurse practitioners and PAs charge about what physicians do for an office visit —
+      Medicare allows them less</h2>
+  <p class="why">Six evaluation-and-management codes that all three bill. Markup ratio is the
+     submitted charge divided by the Medicare allowed amount, and it is <em>higher</em> for nurse
+     practitioners and PAs. The reason is the denominator. Holding code and setting at the
+     physician mix, average charges are <strong>$248</strong> for physicians, <strong>$240</strong>
+     for nurse practitioners and <strong>$256</strong> for PAs, while the allowed amounts are
+     <strong>$115</strong>, <strong>$94</strong> and <strong>$96</strong>. Medicare sets the
+     nurse practitioner and PA rate at 85% of the physician fee schedule.</p>
   <div id="cCred"></div>
   <details class="showtbl">
     <summary>Show table</summary>
@@ -175,8 +187,8 @@
 <section class="plate" id="pl5">
   <div class="eyebrow"><span class="n">Hero 05</span> Site-of-service differential
     <span class="chip">National</span></div>
-  <h2>The same procedure pays the physician <em>less</em> in a facility — because half the fee
-      moved to the hospital</h2>
+  <h2>The same procedure pays the physician <em>less</em> in a facility — because part of the fee
+      moves to the hospital</h2>
   <p class="why">Each point is one procedure code billed in both settings. Points below the
      diagonal pay the physician less in a facility. This runs opposite to the "site-neutral
      savings" framing this panel was built to test, and the reason is structural: Medicare's
@@ -200,7 +212,7 @@
   <div class="eyebrow"><span class="n">Detail</span> Provider outlier explorer
     <span class="chip">Responds to: State · Specialty</span></div>
   <h2>Providers whose Medicare revenue is mostly drug reimbursement</h2>
-  <p class="why">The 200 largest providers for whom drug (J-code) payments exceed 60% of total
+  <p class="why">The 200 largest providers for whom drug-flagged payments exceed 60% of total
      Medicare payments. High drug share is characteristic of legitimate specialties such as
      oncology and rheumatology — this is a map of where drug economics dominate a practice,
      not an allegation about any provider.</p>
@@ -234,25 +246,29 @@
       on Azure Databricks over ADLS Gen2; now reproducible locally from the public source,
       since the Azure subscription is retired.</li>
 
-    <li><strong>Suppression biases every total downward, by an unknown amount.</strong> CMS
-      withholds any provider-service row covering fewer than 11 beneficiaries. The direction
-      of that bias is known and its magnitude is not, and nothing here attempts to bound it.</li>
+    <li><strong>Suppression hides about a sixth of the money.</strong> CMS withholds any
+      provider-service row covering fewer than 11 beneficiaries. Its national file, which is
+      not cut by provider, totals about $113.5B for 2023; the records here total $93.7B, or
+      roughly <strong>83%</strong>. For drug-flagged codes the share is about
+      <strong>59%</strong> ($13.9B of $23.6B).</li>
 
     <li><strong>Beneficiary counts are a proxy.</strong> They are summed across rows, so a
       patient seen for more than one procedure is counted more than once. Every ratio
       derived from them is labelled "per beneficiary-proxy" rather than per patient.</li>
 
-    <li><strong>The non-participating provider count depends on the grain.</strong> Counted
-      once per NPI from <code>dim_provider</code> it is <strong>1,130</strong>; counted once
-      per specialty a provider appears under it is <strong>1,461</strong>. The headline uses
-      1,130. Both are correct; they answer different questions.</li>
+    <li><strong>There is no count of non-participating providers here.</strong> 522 providers
+      have both kinds of record, because the flag belongs to a provider, procedure and setting
+      rather than to the provider. Cohort sizes in the participation panel count providers
+      with at least one record of that kind.</li>
 
-    <li><strong>Credential tiers are parsed from a free-text CMS field,</strong> so tier
-      assignment in the markup matrix is approximate. The matrix shows what was asked for,
-      not what was paid: Medicare's allowed amount barely moves between tiers.</li>
+    <li><strong>Credential tiers are parsed from a free-text CMS field and currently miss
+      people.</strong> About four in ten nurse practitioners use a state-specific title the
+      parser does not recognise, so they are left out of the matrix. Nurse anesthetists are
+      counted with nurse practitioners. Reclassifying by CMS specialty moves the nurse
+      practitioner and PA ratios by about 0.01x; the pipeline fix is in progress.</li>
 
     <li><strong>Published thresholds.</strong> A specialty enters the participation panel at
-      <strong>30</strong> or more non-participating providers; below that the number still
+      <strong>30</strong> or more providers with non-participating records; below that the number still
       renders, wearing a badge that names its cohort size. The detail table is the 200
       largest providers whose drug payments exceed <strong>60%</strong> of their Medicare
       total. The drug-code chart is the top <strong>25</strong> by payment, the
@@ -281,6 +297,33 @@
       predicate NULL for every row, so they could never fail. Thirteen assertions gate the
       Gold layer today.</li>
   </ol>
+  <!--CORRECTIONS_START-->
+  <div class="noteshead" id="corrections">
+    <h3>Corrections</h3>
+    <p class="notesub">December 2026. An audit of this page against the CMS data dictionary and
+      the underlying records found these published statements wrong.</p>
+  </div>
+  <ol class="notes">
+    <li><strong>"1,130 non-participating providers; patients pay less."</strong> The flag is not
+      a provider attribute, and the pipeline kept one arbitrary value for 522 providers who have
+      both. The measure was billed charge minus payment, which no patient is billed. On matched
+      services there is no visible difference.</li>
+    <li><strong>"A $245.7M spread after stripping geographic adjustment."</strong> That figure
+      is the adjustment, and it mostly ranks states by size. As a rate, it runs from 6.0% below
+      the standardized amount in Arkansas to 19.8% above it in Alaska.</li>
+    <li><strong>"The gap is in what gets asked for, not what gets paid."</strong> Backwards.
+      Nurse practitioners and PAs charge about the same as physicians and are allowed about
+      17% less.</li>
+    <li><strong>"Querying 9.66M rows in your browser."</strong> Live mode queries tables
+      aggregated from all 9.66M records, the largest being 863,230 and 1,396,961 rows. The
+      records are provider-service summaries, not individual claims.</li>
+    <li><strong>"The size of the suppression bias is not known."</strong> It can be measured
+      against the national file CMS publishes. See note 4.</li>
+    <li><strong>Two live-mode errors.</strong> Drug-code tooltips showed a count of services
+      labelled as providers. The site-of-service panel counted 833 codes where the summary said
+      830, because it treated differences smaller than a cent as real.</li>
+  </ol>
+  <!--CORRECTIONS_END-->
   <p class="notfiled"><strong>Not affiliated with CMS.</strong> Independent analytical work.
     Nothing here is a finding of fraud, waste, or abuse; billing variation has many
     legitimate causes including case mix, geography, and practice setting.</p>
@@ -295,13 +338,13 @@
 <script src="js/guardrails.js?v=b1c99f3b"></script>
 <script src="js/us-states.js?v=13104246"></script>
 <script src="js/svg.js?v=8ec4c82e"></script>
-<script src="js/panels.js?v=57340ad3"></script>
+<script src="js/panels.js?v=66a50bef"></script>
 <script src="js/nav.js?v=45d6f37c"></script>
 <script src="js/tip.js?v=4383b651"></script>
 <!-- engine.js and live.js load before the boot script rather than after it, so
      the toggle can bind window.MD.live at parse time instead of lazily. -->
 <script src="js/engine.js?v=fc322508"></script>
-<script src="js/live.js?v=b2f2195a"></script>
+<script src="js/live.js?v=05b082be"></script>
 <script src="js/permalink.js?v=d30e8b24"></script>
 <script>
 "use strict";
@@ -392,7 +435,7 @@ const withView = L.renderSeam(() =>
    rejection there would surface as an unhandledrejection; swallow it at exactly
    those call sites. The toggle's ENABLE path deliberately does not use this — it
    awaits renderAll() so its own catch can roll back to the summary. Swallowing
-   there left the page reading "Live — querying 9.66M rows" over static numbers,
+   there left the page reading "Live" over static numbers,
    with the failure surfaced nowhere. */
 const detach = (p) => { p.catch(err => console.warn(err)); };
 
@@ -418,7 +461,7 @@ function badgeHero2(v) {
 
 /* The last view actually painted. Kept so a resize can redraw at the new width
    without going back to the source: in live mode `withView` re-runs
-   viewFromQueries, and re-querying 9.66M rows because someone dragged a window
+   viewFromQueries, and re-querying every cube because someone dragged a window
    edge is not what a resize asked for. */
 let lastView = null;
 
@@ -530,7 +573,7 @@ function init() {
     if (L.isEnabled()) {
       L.disable();
       btn.setAttribute("aria-pressed", "false");
-      btn.textContent = "Explore the full dataset";
+      btn.textContent = "Switch to live queries";
       liveStatus.textContent = "";
       chipH3.textContent = "National";
       detach(renderAll());
@@ -558,7 +601,7 @@ function init() {
       // state or specialty column, so their "National" chips stay true.
       chipH3.textContent = "Responds to: State · Specialty";
       // Last, or the tier-2 progress line would be the final word.
-      liveStatus.textContent = "Live — querying 9.66M rows in your browser";
+      liveStatus.textContent = "Live — SQL in your browser, over tables built from 9.66M records";
       persist();
     } catch (err) {
       console.warn(err);

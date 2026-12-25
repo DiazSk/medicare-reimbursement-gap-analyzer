@@ -68,6 +68,12 @@ DIVIDE ( [Submitted Charges] - [Medicare Paid], [Beneficiary Proxy] )
 
 ## Participation (Hero 02)
 
+> **Under correction (December 2026).** CMS sets the participation flag per provider,
+> procedure and setting, so `dim_provider[is_participating]` holds an arbitrary value for the
+> 522 providers with both. The provider counts below are kept to match the current Gold tables,
+> not as a finding. "Exposure" is billed charge minus payment, which is a list-price gap and
+> not a patient's bill.
+
 ```dax
 Non-Participating Providers =
 CALCULATE ( [Providers], dim_provider[is_participating] = FALSE )
@@ -75,7 +81,7 @@ CALCULATE ( [Providers], dim_provider[is_participating] = FALSE )
 
 Non-Participating Share =
 DIVIDE ( [Non-Participating Providers], [Providers] )
--- unfiltered: 0.096% -- the headline finding: the loophole is functionally extinct
+-- unfiltered: 0.096% in the current tables; do not quote (see the note above)
 
 Exposure — Participating =
 CALCULATE ( [Patient Exposure per Beneficiary], dim_provider[is_participating] = TRUE )

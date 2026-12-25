@@ -297,3 +297,23 @@ test("seam: a pending paint survives a failed source and the next view satisfies
   await withView((v) => painted.push(["hero2", v.id]));
   assert.deepEqual(painted, [["hero1", "recovered"], ["hero2", "recovered"]]);
 });
+
+test("the drug-code bar counts providers, not services", async () => {
+  // It once read SUM(Tot_Srvcs_sum) AS providers, so the hover tip labelled a
+  // service count "N providers". cohorts grain h4 is code x tier, and an NPI has
+  // one tier, so summing it over tiers is an exact distinct count.
+  const sql = await capture();
+  const j = sql.find((x) => /FROM cube_code WHERE is_drug/.test(x) || /WHERE c\.is_drug/.test(x));
+  assert.ok(j, "no drug-code query");
+  assert.doesNotMatch(j, /Tot_Srvcs_sum\)\s+AS providers/);
+  assert.match(j, /grain = 'h4'/);
+});
+
+test("hero 5 compares the two settings at the cent, as the mart does", () => {
+  // Raw floats split 5 sub-cent ties (81003: $2.1887 vs $2.1903), so live mode
+  // read 833/139 beside a KPI tile saying 830.
+  assert.match(SRC, /ROUND\(f_tot \/ f_svcs, 2\) AS f_pymt/);
+  assert.match(SRC, /ROUND\(o_tot \/ o_svcs, 2\) AS o_pymt/);
+  assert.match(SRC, /f_gt_o: site\.filter\(\(r\) => r\.f_pymt > r\.o_pymt\)/);
+  assert.match(SRC, /o_gt_f: site\.filter\(\(r\) => r\.f_pymt < r\.o_pymt\)/);
+});

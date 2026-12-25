@@ -2,7 +2,7 @@ from pyspark.sql.types import StructType, StructField, StringType
 
 # All 28 CMS columns read as StringType so the Bronze read skips the two-pass
 # `inferSchema` cost on a 3 GB / 9.6M-row file. Every numeric column is cast
-# explicitly inside 01_bronze_to_silver.py against SILVER_CASTS below.
+# explicitly by transforms.to_silver against SILVER_CASTS below.
 CMS_RAW_SCHEMA = StructType([
     StructField("Rndrng_NPI",                    StringType(), False),
     StructField("Rndrng_Prvdr_Last_Org_Name",    StringType(), True),
@@ -36,7 +36,8 @@ CMS_RAW_SCHEMA = StructType([
 
 SILVER_CASTS = {
     "Tot_Benes":           "int",
-    "Tot_Srvcs":           "long",
+    # Fractional: drug units are billed in parts (13642.5). An integer cast loses them.
+    "Tot_Srvcs":           "decimal(18,2)",
     "Tot_Bene_Day_Srvcs":  "long",
     "Avg_Sbmtd_Chrg":      "double",
     "Avg_Mdcr_Alowd_Amt":  "double",

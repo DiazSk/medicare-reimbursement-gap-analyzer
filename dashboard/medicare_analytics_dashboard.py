@@ -321,7 +321,7 @@ def _(dim_hcpcs, mo, px, theme):
     if dim_hcpcs.empty:
         view5 = mo.md("")
     else:
-        drug_codes = dim_hcpcs[dim_hcpcs["is_drug"] == True].nlargest(25, "national_mdcr_pymt")
+        drug_codes = dim_hcpcs[dim_hcpcs["is_drug"] == True].nlargest(25, "national_mdcr_pymt")  # noqa: E712
         if drug_codes.empty:
             view5 = mo.md("")
         else:
@@ -353,7 +353,7 @@ def _(credentials_markup, mo, pd, px, theme):
     if credentials_markup.empty:
         view6 = mo.md("_Awaiting `gold_hero_credentials_markup` …_")
     else:
-        em = credentials_markup[credentials_markup.get("is_shared_e_and_m", False) == True]
+        em = credentials_markup[credentials_markup.get("is_shared_e_and_m", False) == True]  # noqa: E712
         if em.empty:
             em = credentials_markup.head(6)  # fallback if flag column absent
 

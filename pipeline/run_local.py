@@ -28,7 +28,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 NOTEBOOKS = REPO / "notebooks"
 CHAIN = ["01", "02", "03", "04", "99"]
-LOG = REPO / "pipeline" / "RUN_LOG.md"
+LOG = Path(os.getenv("LAKEHOUSE_RUN_LOG", REPO / "pipeline" / "RUN_LOG.md"))
 
 
 class Tee:
@@ -38,6 +38,7 @@ class Tee:
         self.streams = streams
 
     def write(self, data):
+        data = data.replace(str(REPO), "<repo>")  # the log is committed; paths are not
         for s in self.streams:
             s.write(data)
             s.flush()
@@ -75,13 +76,7 @@ def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     sample = "--sample" in sys.argv
 
-    os.environ.setdefault("LAKEHOUSE_LOCAL_ROOT", str(REPO / "data"))
-    # Only the Homebrew JDK 11 is registered today, but unregistered 21/25 cellars
-    # exist -- if either is ever linked, the bare `java` stub would silently switch
-    # and Spark 3.5 would break. Pin it.
-    jdk11 = Path("/opt/homebrew/opt/openjdk@11/libexec/openjdk.jdk/Contents/Home")
-    if jdk11.is_dir():
-        os.environ.setdefault("JAVA_HOME", str(jdk11))
+    os.environ.setdefault("LAKEHOUSE_LOCAL_ROOT", str(REPO / "data" / "v2"))
     os.environ["SAMPLE_MODE"] = "true" if sample else "false"
 
     sys.path.insert(0, str(NOTEBOOKS))

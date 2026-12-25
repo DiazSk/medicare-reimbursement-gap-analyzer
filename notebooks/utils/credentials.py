@@ -1,24 +1,31 @@
 from pyspark.sql import Column, functions as F
 
+# CMS assigns every individual a specialty; these three name the credential outright.
+SPECIALTY_TIERS = {
+    "Nurse Practitioner": "Nurse Practitioner",
+    "Physician Assistant": "Physician Assistant",
+    "Certified Registered Nurse Anesthetist (CRNA)": "Nurse Anesthetist (CRNA)",
+}
+TIERS = ("Physician (MD/DO)", "Nurse Practitioner", "Physician Assistant",
+         "Nurse Anesthetist (CRNA)", "Specialist", "Other/Unknown")
 
-def normalize_credentials_to_tier(crdntls_col: Column) -> Column:
-    """Defensive cleansing of the CMS free-text Rndrng_Prvdr_Crdntls field.
+# Whole tokens only, with an optional space inside each ("M D"). MBBS, MBBCh and MBChB
+# are the medical degree most countries outside North America award.
+_PHYSICIAN = r"(^|[^A-Z])(M\s?D|D\s?O|MBBS|MBBCH|MBCHB)($|[^A-Z])"
+_SPECIALIST = r"(^|[^A-Z])(O\s?D|D\s?P\s?M|D\s?D\s?S|D\s?M\s?D|D\s?C)($|[^A-Z])"
 
-    NULL inputs map to 'Other/Unknown' (never to NULL) — coalescing before any
-    string op prevents NULL propagation through upper/regexp_replace that would
-    silently shrink Hero Mart #4's denominator.
 
-    Pipeline: coalesce → upper → strip periods/whitespace → rlike bucket.
-    Returns one of:
-      'Physician (MD/DO)' | 'Nurse Practitioner' | 'Physician Assistant'
-      | 'Specialist' | 'Other/Unknown'
+def provider_tier(specialty: Column, credentials: Column) -> Column:
+    """Credential tier from the CMS specialty first, then the free-text credential.
+
+    The credential alone is not enough. Nurse practitioners file APRN-CNP, CRNP, ARNP and
+    dozens more, and a parser that listed a few of them dropped 41.5% of NPs in 2023.
+    Never NULL: anyone unmatched, including a blank credential, is 'Other/Unknown'.
     """
-    safe  = F.coalesce(crdntls_col, F.lit(""))
-    clean = F.regexp_replace(F.upper(safe), r"[\.\s]+", "")
-    return (
-        F.when(clean.rlike(r"(?:^|[^A-Z])(MD|DO)(?:$|[^A-Z])"),                F.lit("Physician (MD/DO)"))
-         .when(clean.rlike(r"(?:^|[^A-Z])(NP|APRN|FNP|CRNA)(?:$|[^A-Z])"),     F.lit("Nurse Practitioner"))
-         .when(clean.rlike(r"(?:^|[^A-Z])(PA|PAC)(?:$|[^A-Z])"),               F.lit("Physician Assistant"))
-         .when(clean.rlike(r"(?:^|[^A-Z])(OD|DPM|DDS|DMD|DC)(?:$|[^A-Z])"),    F.lit("Specialist"))
-         .otherwise(F.lit("Other/Unknown"))
-    )
+    text = F.regexp_replace(F.upper(F.coalesce(credentials, F.lit(""))), r"\.", "")
+    tier = F.when(F.lit(False), F.lit(""))
+    for name, label in SPECIALTY_TIERS.items():
+        tier = tier.when(specialty == name, label)
+    return (tier.when(text.rlike(_PHYSICIAN), "Physician (MD/DO)")
+                .when(text.rlike(_SPECIALIST), "Specialist")
+                .otherwise("Other/Unknown"))

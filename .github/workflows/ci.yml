@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dashboard:
+    name: Dashboard tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node --test docs/js/*.test.js
+      - run: python3 pipeline/stamp_assets.py --check
+
+  published-data:
+    name: Published data matches its cubes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install "duckdb>=1.1,<2" "pyarrow>=15" "pandas>=2.2,<3" "pytest>=8,<9"
+      - run: python -m pytest pipeline/tests -q
+      - run: python pipeline/verify_explorer_parity.py
+
+  spark:
+    name: Spark pipeline (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: unit, tests: notebooks/tests/test_transforms.py }
+          - { part: data quality, tests: notebooks/tests/test_dq.py }
+          - { part: end to end, tests: notebooks/tests/test_end_to_end.py }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 11 }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-local.txt
+      - uses: actions/cache@v4
+        id: jars
+        with:
+          path: ~/.ivy2
+          key: delta-jars-v2-${{ hashFiles('requirements-local.txt') }}
+      - run: pip install -r requirements-local.txt
+      - name: Fetch the Delta jars
+        if: steps.jars.outputs.cache-hit != 'true'
+        env: { LAKEHOUSE_LOCAL_ROOT: /tmp/lakehouse, PYTHONPATH: notebooks }
+        run: |
+          curl -sS -o /dev/null -w 'Maven Central: HTTP %{http_code}\n' https://repo1.maven.org/maven2/io/delta/ || true
+          for attempt in 1 2 3; do
+            python -c "import utils; from pyspark.sql import SparkSession; SparkSession.builder.getOrCreate().stop()" && exit 0
+            sleep $((attempt * 15))
+          done
+          exit 1
+      - run: python -m pytest ${{ matrix.tests }} -q
+
+  static:
+    name: Lint and Terraform
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx run ruff==0.14.0 check pipeline dashboard notebooks
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform -chdir=infrastructure fmt -check
+      - run: terraform -chdir=infrastructure init -backend=false -input=false
+      - run: terraform -chdir=infrastructure validate

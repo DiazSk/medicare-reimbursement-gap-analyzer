@@ -9,7 +9,7 @@ set -euo pipefail
 
 URL="https://data.cms.gov/sites/default/files/2025-04/e3f823f8-db5b-4cc7-ba04-e7ae92b99757/MUP_PHY_R25_P05_V20_D23_Prov_Svc.csv"
 EXPECTED_BYTES=3062332720
-DEST="$(cd "$(dirname "$0")/.." && pwd)/data/bronze/MUP_PHY_R25_P05_V20_D23_Prov_Svc.csv"
+DEST="$(cd "$(dirname "$0")/.." && pwd)/data/v2/bronze/MUP_PHY_R25_P05_V20_D23_Prov_Svc.csv"
 
 mkdir -p "$(dirname "$DEST")"
 

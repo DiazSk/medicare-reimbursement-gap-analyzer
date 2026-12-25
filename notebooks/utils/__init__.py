@@ -20,6 +20,8 @@ baffling ``Failed to find data source: delta``.
 
 import builtins
 import os
+import sys
+from pathlib import Path
 
 from .paths import LOCAL_MODE, _LOCAL_ROOT
 
@@ -98,7 +100,8 @@ def _install_dbutils_shim() -> None:
 # 9g on a 16 GiB machine leaves room for macOS, the Python side, and Ivy.
 DRIVER_MEMORY = "9g"
 LOCAL_CORES = 8  # not local[*]; leaves headroom so the laptop stays usable
-SHUFFLE_PARTITIONS = 32  # default 200 means 200 tiny tasks per shuffle
+# Default 200 means 200 tiny tasks per shuffle. The tests lower it to 2.
+SHUFFLE_PARTITIONS = int(os.getenv("LAKEHOUSE_SHUFFLE_PARTITIONS", "32"))
 
 
 def _delta_maven_coordinate() -> str:
@@ -129,6 +132,16 @@ def _configure_spark_submit_args() -> None:
     os.environ["PYSPARK_SUBMIT_ARGS"] = " ".join(args)
 
 
+def _pin_interpreters() -> None:
+    """Same Python on driver and workers, and a Java that Spark 3.5 supports."""
+    os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
+    # A bare `java` stub can resolve to 21 or 25, which Spark 3.5 does not run on.
+    jdk11 = Path("/opt/homebrew/opt/openjdk@11/libexec/openjdk.jdk/Contents/Home")
+    if jdk11.is_dir():
+        os.environ.setdefault("JAVA_HOME", str(jdk11))
+
+
 _install_dbutils_shim()
 if LOCAL_MODE:
+    _pin_interpreters()
     _configure_spark_submit_args()

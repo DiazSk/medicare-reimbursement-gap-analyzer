@@ -53,6 +53,7 @@ else:
     BRONZE_OPTIONS = {"multiLine": "true"}
 
 SILVER_PHYSICIAN = abfss("silver", "physician_by_provider_service/")
+DQ_RESULTS = abfss("ops", "dq_results/")
 
 
 def GOLD(name: str) -> str:

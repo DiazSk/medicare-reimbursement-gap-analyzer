@@ -1,5 +1,7 @@
 # Medicare Reimbursement Gap Analyzer
 
+[![CI](https://github.com/DiazSk/medicare-reimbursement-gap-analyzer/actions/workflows/ci.yml/badge.svg)](https://github.com/DiazSk/medicare-reimbursement-gap-analyzer/actions/workflows/ci.yml)
+
 **9.66 million CMS provider-service records → a Bronze/Silver/Gold lakehouse → a dashboard that runs SQL in your browser over tables built from all of them.**
 
 ### ⟶ **[Open the live dashboard](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/)** · **[Query the data yourself](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/explore.html)**
@@ -10,9 +12,9 @@
 |  |  |
 |---|---|
 | **Scale** | 9,660,252 provider-service records · 3.06 GB source · 9 Gold Delta tables |
-| **Runtime** | Full pipeline in **231 seconds** on a laptop |
+| **Runtime** | Full pipeline in **282 seconds** on a laptop, 57 of them checking the data |
 | **Serving** | Static site, **no backend** — DuckDB compiled to WebAssembly queries pre-aggregated Parquet client-side |
-| **Rigor** | 13 data-quality gates · 10 parity assertions · 266 automated tests |
+| **Rigor** | 23 data-quality checks, each proven able to fail · 10 parity assertions · 320 automated tests in CI |
 | **Honesty** | Published claims get audited, and [the corrections are public](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/#corrections) |
 
 ---
@@ -39,7 +41,8 @@ I wrote five hypotheses before writing any transformations. Two held up, one was
 - **A database in the browser.** Gold compiles to tiered Parquet; DuckDB-WASM reads it by HTTP range request, so the 52 MB detail tier is *never downloaded*.
 - **Suppression can be measured.** CMS hides small provider-service rows. Comparing against its national file shows these records hold about 83% of Part B payments overall and 59% for drugs, so concentration findings carry that caveat.
 - **Aggregation destroys predicates.** A cube can't reproduce a row-level filter. One panel was **41% wrong and looked plausible** until a [parity gate](pipeline/verify_explorer_parity.py) caught it.
-- **A passing test can be a lie.** Two of my 13 quality assertions used `isin("F","O",None)` — a NULL inside `isin` makes the predicate NULL for every row, so they could never fail.
+- **A passing test can be a lie.** Two of my 13 quality assertions used `isin("F","O",None)` — a NULL inside `isin` makes the predicate NULL for every row, so they could never fail. Now every check in [`dq.py`](notebooks/utils/dq.py) has a test that corrupts good data and requires that check to notice.
+- **The notebooks hold no logic.** Every transformation is a plain function in [`transforms.py`](notebooks/utils/transforms.py), so Databricks, the laptop and CI run the same tested code.
 
 ---
 
@@ -49,13 +52,15 @@ I wrote five hypotheses before writing any transformations. Two held up, one was
 ```bash
 uv venv --python 3.11 .venv-local && uv pip install --python .venv-local/bin/python -r requirements-local.txt
 ./pipeline/download.sh                                # 3.06 GB from CMS, resumable
-.venv-local/bin/python pipeline/run_local.py          # full medallion chain, ~231s
-.venv-local/bin/python pipeline/publish_dashboard.py  # rebuild + verify both surfaces
+.venv-local/bin/python pipeline/run_local.py          # full medallion chain, ~5 min
+.venv-local/bin/python -m pytest notebooks/tests -q   # the same transforms on a 10-row fixture
 python3 -m http.server -d docs 8000                   # http://localhost:8000
 ```
 
 Needs Python 3.11, Java 8/11/17, ~30 GB disk, 16 GB RAM. No Azure account, no credentials.
-`run_local.py` writes a transcript to [`pipeline/RUN_LOG.md`](pipeline/RUN_LOG.md) — row counts, per-notebook timings, all 13 assertions.
+`run_local.py` writes a transcript to [`pipeline/RUN_LOG.md`](pipeline/RUN_LOG.md) — row counts, per-notebook timings, every check. Output goes to `data/v2/`.
+
+The published page was built from the earlier Gold schema in `data/`. `publish_dashboard.py` and the marimo app still read that schema, and move to this one with the 2020–2024 load.
 
 </details>
 
@@ -79,7 +84,7 @@ The dotted path is the original Azure execution; the solid path is how it runs t
 | `02_silver_to_gold_dims` | `dim_provider`, `dim_hcpcs`, `dim_geography` |
 | `03_silver_to_gold_fact` | `fact_provider_service` — grain `NPI × HCPCS × place-of-service` |
 | `04_gold_hero_marts` | The 5 hero marts |
-| `99_dq_checks` | 13 hard assertions — nulls, domains, uniqueness, float drift |
+| `99_dq_checks` | 23 checks: domains, unique keys, orphaned keys, and row and dollar reconciliation across layers. Results go to `ops/dq_results` |
 | `100_register_tables` | Hive metastore registration (Databricks only) |
 
 **Key helpers.** `utils/paths.py` is the path chokepoint every path flows through. `utils/__init__.py` runs before any SparkSession and supplies the `dbutils` shim plus `PYSPARK_SUBMIT_ARGS` — in `local[*]` the driver *is* the executor, so the 9 GB heap must be set before the JVM starts.
@@ -174,8 +179,9 @@ pipeline/                  # Local reproduction harness (no Azure)
 ├── verify_explorer_parity.py
 └── RUN_LOG.md             # Transcript of real runs
 
-notebooks/                 # PySpark medallion (Databricks OR local)
-└── utils/                 # paths.py is the chokepoint; __init__.py the bootstrap
+notebooks/                 # PySpark medallion (Databricks OR local), thin callers
+├── utils/                 # transforms.py is the logic; dq.py the checks; paths.py the chokepoint
+└── tests/                 # Spark tests, including the whole chain end to end
 
 powerbi/                   # MODEL.md · MEASURES.md · BUILD_GUIDE.md
 dashboard/                 # marimo reactive app

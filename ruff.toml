@@ -1,0 +1,7 @@
+# Databricks injects these two into every notebook.
+builtins = ["dbutils", "spark"]
+
+[lint.per-file-ignores]
+# These set sys.path or the environment before importing what depends on it.
+"pipeline/build_explorer_data.py" = ["E402"]
+"pipeline/tests/*" = ["E402"]

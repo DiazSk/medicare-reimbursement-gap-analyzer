@@ -104,6 +104,11 @@ LOCAL_CORES = 8  # not local[*]; leaves headroom so the laptop stays usable
 SHUFFLE_PARTITIONS = int(os.getenv("LAKEHOUSE_SHUFFLE_PARTITIONS", "32"))
 
 
+# Google's mirror of Maven Central, tried only after Central itself. Some shared CI
+# addresses are refused by Central for as long as the job runs.
+MAVEN_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+
 def _delta_maven_coordinate() -> str:
     """Derive the jar coordinate from the installed delta-spark, so they can't drift."""
     from importlib.metadata import version
@@ -122,6 +127,7 @@ def _configure_spark_submit_args() -> None:
         f"--master local[{LOCAL_CORES}]",
         f"--driver-memory {DRIVER_MEMORY}",
         f"--packages {_delta_maven_coordinate()}",
+        f"--repositories {MAVEN_MIRROR}",
         "--conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension",
         "--conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog",
         f"--conf spark.sql.shuffle.partitions={SHUFFLE_PARTITIONS}",

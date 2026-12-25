@@ -159,7 +159,8 @@
      enumeration of a truncated census, so a confidence interval would be a category
      error. No figure appears here on purpose; #prov renders the scale from the payload
      and a second hardcoded copy would go stale. */
-  .seal { position: relative; width: 132px; height: 132px; flex: 0 0 auto; }
+  /* clip: the rotating square's corners pass the page edge and add a sideways scroll. */
+  .seal { position: relative; width: 132px; height: 132px; flex: 0 0 auto; overflow: clip; }
   /* Only the <svg> rotates, never .sealctr -- the ring is type set on a circular
      path and reads at any angle, while "Census / not a sample" must stay upright.
      25s linear, matching the reference. The concentric disc and hairline are

@@ -1,35 +1,35 @@
 # Medicare Reimbursement Gap Analyzer
 
-**9.66 million Medicare claims → a Bronze/Silver/Gold lakehouse → a dashboard that runs SQL over every row in your browser.**
+**9.66 million CMS provider-service records → a Bronze/Silver/Gold lakehouse → a dashboard that runs SQL in your browser over tables built from all of them.**
 
 ### ⟶ **[Open the live dashboard](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/)** · **[Query the data yourself](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/explore.html)**
 
 **Pipeline** `PySpark 3.5` · `Delta Lake` · `Azure Databricks` · `ADLS Gen2` · `Azure Data Factory` · `Key Vault` · `Microsoft Entra ID` · `Terraform` · `Python 3.11` · `SQL` · `Parquet`<br>
-**Serving** `DuckDB` · `DuckDB-WASM` · `WebAssembly` · `Chart.js` · `Power BI` · `marimo` · `Plotly`
+**Serving** `DuckDB` · `DuckDB-WASM` · `WebAssembly` · hand-drawn SVG · `marimo` · `Plotly` · Power BI-ready star schema
 
 |  |  |
 |---|---|
-| **Scale** | 9,660,252 claim rows · 3.06 GB source · 9 Gold Delta tables |
+| **Scale** | 9,660,252 provider-service records · 3.06 GB source · 9 Gold Delta tables |
 | **Runtime** | Full pipeline in **231 seconds** on a laptop |
-| **Serving** | Static site, **no backend** — DuckDB compiled to WebAssembly queries 9.66M rows client-side |
-| **Rigor** | 13 data-quality gates · 10 parity assertions · 108 automated tests |
-| **Honesty** | **2 of 5 hypotheses refuted** — and the dashboard says so |
+| **Serving** | Static site, **no backend** — DuckDB compiled to WebAssembly queries pre-aggregated Parquet client-side |
+| **Rigor** | 13 data-quality gates · 10 parity assertions · 266 automated tests |
+| **Honesty** | Published claims get audited, and [the corrections are public](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/#corrections) |
 
 ---
 
 ## What the data showed
 
-I wrote five hypotheses before writing any transformations. Three held, two didn't — and the two failures are the interesting part.
+I wrote five hypotheses before writing any transformations. Two held up, one was true for the wrong reason, and two turned out to be questions this file cannot answer.
 
 | # | Hypothesis | Verdict |
 |---|---|---|
-| 1 | Geography moves the price of identical procedures | ✅ **$245.7M** spread between extreme states, after stripping geographic adjustment |
-| 2 | Non-participating providers charge patients a premium | ❌ **Refuted.** Non-participation is extinct — 1,130 of 1,175,213 providers (0.096%) — and they bill patients *less* |
-| 3 | Drug spend concentrates in few prescribers | ✅ **Gini 0.906.** Top 1% of prescribers = 48.9% of all J-code spend |
-| 4 | Markup differs by provider credential | ✅ **Inverted.** PAs (2.72x) and NPs (2.69x) exceed physicians (2.23x) |
-| 5 | Facility billing costs Medicare more | ❌ **Refuted.** 830 of 972 codes pay the physician *less* in a facility |
+| 1 | Geography moves what Medicare pays for the same services | ✅ From **6.0% below** the standardized amount in Arkansas to **19.8% above** it in Alaska, on a fixed 50-code basket |
+| 2 | Non-participating providers cost patients more | ⚪ **Not answerable here.** CMS sets the flag per service, not per provider, and omits anything billed above the allowed amount. On matched services the share Medicare leaves unpaid is the same: 27.4% vs 27.1% |
+| 3 | Drug payments concentrate in few billing providers | ✅ **Gini 0.906**; the top 1% hold 48.9%. Covers the published records, about 59% of national Part B drug payments |
+| 4 | Markup differs by provider credential | 🔄 **True, for the wrong reason.** NPs and PAs post higher ratios, but they charge about what physicians do ($240 and $256 vs $248). Medicare allows them about 17% less |
+| 5 | Facility billing costs Medicare more | ⚪ **Not answerable here.** 830 of 972 codes pay the *physician* less in a facility, but the hospital's separate fee is in a different dataset |
 
-> Hypothesis 2's headline "+2,223% premium" rested on **11 providers**. The dashboard renders it with an `n=11 · thin sample` badge rather than as a finding — warn, don't hide.
+> An earlier version of this table called #2 and #5 "refuted" and read #4 backwards. An audit against the CMS data dictionary caught all three. What was wrong, and why, is in the [Corrections](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/#corrections) section of the dashboard.
 
 ---
 
@@ -37,6 +37,7 @@ I wrote five hypotheses before writing any transformations. Three held, two didn
 
 - **One variable switches cloud → laptop.** Every path resolves through one function, so `LAKEHOUSE_LOCAL_ROOT` redirects the whole pipeline — no fork. That mattered when the Azure subscription was retired mid-project.
 - **A database in the browser.** Gold compiles to tiered Parquet; DuckDB-WASM reads it by HTTP range request, so the 52 MB detail tier is *never downloaded*.
+- **Suppression can be measured.** CMS hides small provider-service rows. Comparing against its national file shows these records hold about 83% of Part B payments overall and 59% for drugs, so concentration findings carry that caveat.
 - **Aggregation destroys predicates.** A cube can't reproduce a row-level filter. One panel was **41% wrong and looked plausible** until a [parity gate](pipeline/verify_explorer_parity.py) caught it.
 - **A passing test can be a lie.** Two of my 13 quality assertions used `isin("F","O",None)` — a NULL inside `isin` makes the predicate NULL for every row, so they could never fail.
 
@@ -64,7 +65,7 @@ Needs Python 3.11, Java 8/11/17, ~30 GB disk, 16 GB RAM. No Azure account, no cr
 <!-- Source: docs/diagrams/architecture.html (editable) and architecture.svg (vector). -->
 <!-- Regenerate the PNG from the HTML rather than editing it by hand. -->
 
-![Medallion pipeline on two substrates: CMS 2023 claims feed either a local PySpark path or a retired Azure Data Factory and ADLS Gen2 path. Both converge on the same five medallion notebooks, which serve a published dashboard with in-browser SQL and a Power BI-ready star schema.](docs/diagrams/architecture.png)
+![Medallion pipeline on two substrates: CMS 2023 provider-service data feeds either a local PySpark path or a retired Azure Data Factory and ADLS Gen2 path. Both converge on the same five medallion notebooks, which serve a published dashboard with in-browser SQL and a Power BI-ready star schema.](docs/diagrams/architecture.png)
 
 The dotted path is the original Azure execution; the solid path is how it runs today. The notebooks in the middle are byte-for-byte identical.
 
@@ -88,9 +89,9 @@ The dotted path is the original Azure execution; the solid path is how it runs t
 </details>
 
 <details>
-<summary><b>The interactive layer</b> — how 9.66M rows became queryable in a browser</summary>
+<summary><b>The interactive layer</b> — querying a 9.66M-record dataset from a static page</summary>
 
-The narrative renders from an 88 KB payload and always works. A toggle swaps every panel's source to **live SQL over all 9,660,252 rows**, run by DuckDB-WASM in the visitor's browser. No backend: GitHub Pages serves Parquet, DuckDB reads it by HTTP range request.
+The narrative renders from an 88 KB payload and always works. A toggle swaps every panel's source to **live SQL**, run by DuckDB-WASM in the visitor's browser over tables aggregated from all 9,660,252 records (the largest are 863,230 and 1,396,961 rows). No backend: GitHub Pages serves Parquet, DuckDB reads it by HTTP range request.
 
 | Tier | Files | Size | Loaded when |
 |---|---|---|---|
@@ -98,7 +99,7 @@ The narrative renders from an 88 KB payload and always works. A toggle swaps eve
 | 2 | `providers_drug` | 5.6 MB | a panel needs provider grain |
 | 3 | `cube_full`, `providers` | 52 MB | registered as a **view** — range-scanned, never fully downloaded |
 
-**Why pre-aggregated cubes need help.** Aggregation makes the data small enough to ship, but it destroys row-grain predicates — a mart filtering `Tot_Srvcs >= 25` per claim row can't be reproduced from a cube that already summed those rows, because a `HAVING` on the sum is a different filter. Three panels needed something materialized at build time:
+**Why pre-aggregated cubes need help.** Aggregation makes the data small enough to ship, but it destroys row-grain predicates — a mart filtering `Tot_Srvcs >= 25` per record can't be reproduced from a cube that already summed those rows, because a `HAVING` on the sum is a different filter. Three panels needed something materialized at build time:
 
 - Hero 1 needs `in_top50_basket` as a cube dimension, not a query-time `IN` list.
 - Hero 4 needs a pre-filtered cube — its row-grain threshold has no post-aggregation equivalent.
@@ -184,13 +185,14 @@ infrastructure/            # Terraform IaC
 </details>
 
 <details>
-<summary><b>About the data</b> — source, grain, and two caveats that shape everything</summary>
+<summary><b>About the data</b> — source, grain, and three caveats that shape everything</summary>
 
 [**Medicare Physician & Other Practitioners — by Provider and Service (2023)**](https://data.cms.gov/provider-summary-by-type-of-service/medicare-physician-other-practitioners/medicare-physician-other-practitioners-by-provider-and-service) · CMS · 9,660,647 rows / 3.06 GB · **Public Domain**
 
 Grain: `NPI × HCPCS × place-of-service`, 28 columns. The dataset reports **Submitted Charge**, **Medicare Allowed**, **Medicare Paid**, and **Medicare Standardized** (paid, with geographic adjustment removed) — the relationships between those four drive every insight here.
 
-- **Suppression.** CMS withholds any provider-service row covering fewer than 11 beneficiaries, so all totals understate true national volume.
+- **Suppression.** CMS withholds any provider-service row covering fewer than 11 beneficiaries. Against its national file, these records hold about 83% of 2023 payments and about 59% of drug payments.
+- **Participation is a service attribute.** The flag is "Y" when at least one claim for that provider, procedure and setting was participating or accepted assignment. It cannot count non-participating providers.
 - **`Tot_Benes` is not a patient count.** It is per-row, so summing across procedures double-counts patients. Every per-beneficiary figure here is labelled a *proxy*.
 
 Published by the Centers for Medicare & Medicaid Services. This is independent analytical work, not affiliated with or endorsed by CMS, and nothing here is a finding of fraud, waste, or abuse — billing variation has many legitimate causes including case mix, geography, and practice setting.

@@ -41,18 +41,35 @@ const nationalView = () => ({
   kpi: DATA.kpi,
 });
 
-// What renderHero1 hands hero1Read: states aggregated, then sorted by premium.
+// What renderHero1 hands hero1Read: MAPPED states, sorted by adjustment rate. The
+// territories are excluded by hand here because panels.js reads the geometry off a
+// global this file deliberately does not load.
+const TERRITORIES = new Set(["AA", "AE", "AP", "AS", "FM", "GU", "MP", "PR", "PW", "VI", "XX", "ZZ"]);
 const nationalSorted = () => P.geoByState(DATA.geo, NO_FILTER)
-  .slice().sort((a, b) => b.premium - a.premium);
+  .filter((r) => !TERRITORIES.has(r.state))
+  .sort((a, b) => b.rate - a.rate);
 
 /* ── hero 1 ──────────────────────────────────────────────────────────────── */
 
-test("hero 1 national prose is unchanged", () => {
-  assert.equal(R.hero1Read(nationalSorted()),
-    "Reading it: NY bills $205.9M more than the geographically standardized amount for "
-    + "the same work, while OH bills $39.8M less — a spread of $245.7M attributable to "
-    + "location, not medicine. Geographic adjustment is deliberate Medicare policy "
-    + "(wages and rent differ); the magnitude is what is worth seeing.");
+test("hero 1 leads with the adjustment rate, because dollars only rank state size", () => {
+  // The page used to headline "a spread of $245.7M attributable to location". That is
+  // NY's total minus OH's total: it grows with how much care a state delivers.
+  const s = R.hero1Read(nationalSorted());
+  assert.match(s, /AK providers 19\.8% more than the standardized amount/);
+  assert.match(s, /AR providers 6\.0% less/);
+  assert.match(s, /NY \(\$205\.9M above\) and OH \(\$39\.8M below\)/);
+  assert.match(s, /scale with how much care a state delivers/);
+  assert.doesNotMatch(s, /spread/);
+  assert.doesNotMatch(s, /-\$/);
+});
+
+test("the adjustment rate is paid over standardized, not paid over paid", () => {
+  const [r] = P.geoByState([{ state: "X", ruca: "Urban", premium: 20, pymt: 120, benes: 1 }],
+    NO_FILTER);
+  assert.equal(r.rate, 0.2);   // 120 paid against 100 standardized
+  const [z] = P.geoByState([{ state: "Z", ruca: "Urban", premium: 5, pymt: 5, benes: 1 }],
+    NO_FILTER);
+  assert.equal(z.rate, null, "a zero standardized amount has no rate");
 });
 
 test("hero 1 at a single cohort does not name one state as both extremes", () => {
@@ -61,7 +78,7 @@ test("hero 1 at a single cohort does not name one state as both extremes", () =>
   // calculation.
   const s = R.hero1Read([{ state: "AK", premium: 2500000, perBene: 25.9 }]);
   assert.match(s, /single cohort/);
-  assert.match(s, /AK bills \$2\.5M more/);
+  assert.match(s, /AK providers were paid \$2\.5M more/);
   assert.match(s, /\$25\.90 per beneficiary-proxy/);
   assert.doesNotMatch(s, /\$0\.00/);
   assert.doesNotMatch(s, /while/);
@@ -71,16 +88,16 @@ test("hero 1 at a single cohort does not name one state as both extremes", () =>
 
 test("hero 1 at a single cohort reports the sign of a negative premium", () => {
   const s = R.hero1Read([{ state: "OH", premium: -39800000, perBene: -6.89 }]);
-  assert.match(s, /OH bills \$39\.8M less/);
+  assert.match(s, /OH providers were paid \$39\.8M less/);
   assert.doesNotMatch(s, /-\$39\.8M (more|less)/);
 });
 
 test("hero 1 at a single negative cohort carries the sign once, not twice", () => {
   // AA + Large rural on the real cubes: premium -$4,502.93, perBene -$1.29.
-  // "bills $4.5K less … -$1.29 per beneficiary-proxy" is a double negative --
+  // "$4.5K less … -$1.29 per beneficiary-proxy" is a double negative --
   // the word already carries the direction.
   const s = R.hero1Read([{ state: "AA", premium: -4502.93, perBene: -1.29 }]);
-  assert.match(s, /AA bills \$4\.5K less .* — \$1\.29 per beneficiary-proxy/);
+  assert.match(s, /AA providers were paid \$4\.5K less .* — \$1\.29 per beneficiary-proxy/);
   // No signed currency anywhere in the sentence.
   assert.doesNotMatch(s, /-\$/);
 });
@@ -113,19 +130,20 @@ test("hero 1's ramp chip degrades at one and zero cohorts", () => {
 
 /* ── hero 2 ──────────────────────────────────────────────────────────────── */
 
-test("hero 2 national prose is unchanged", () => {
-  const v = nationalView();
-  assert.equal(R.hero2Read(v),
-    "Reading it: only 1,130 of 1,175,213 providers (0.096%) are non-participating. Of 36 "
-    + "specialties where both groups appear, 31 show non-participating providers leaving "
-    + "patients with LESS exposure, not more — the opposite of the expected direction. The "
-    + "likeliest explanation is case mix rather than generosity: the tiny non-par cohorts "
-    + "bill a different, cheaper mix of procedures.");
-  assert.equal(R.hero2Caveat(v),
-    "Why the threshold: all 5 specialties showing a positive premium rest on 11 or fewer "
-    + "non-participating providers. Orthopedic Surgery's apparent +2,223% is 11 providers "
-    + "measured against 20,699 — a denominator artifact, not a finding, which is why only "
-    + "the 7 specialties with at least 30 non-par providers are charted.");
+test("hero 2 calls its metric a list-price gap and never says what patients pay", () => {
+  // The metric is submitted charge minus Medicare payment. Nobody is billed that:
+  // the patient's share is allowed minus paid. The page used to conclude from this
+  // that "patients pay less", and to count non-participating PROVIDERS from a flag
+  // CMS sets per provider x procedure x setting.
+  const v = nationalView(), s = R.hero2Read(v);
+  assert.match(s, /Of 36 specialties/);
+  assert.match(s, /31 show a smaller billed-minus-paid gap/);
+  assert.match(s, /does not mean patients pay less/);
+  for (const t of [s, R.hero2Caveat(v)]) {
+    assert.doesNotMatch(t, /1,130|0\.096%|exposure/);
+  }
+  assert.match(R.hero2Caveat(v), /11 providers measured against 20,699/);
+  assert.match(R.hero2Caveat(v), /only the 7 specialties with at least 30/);
 });
 
 // The canonical guardrail case, as the live view returns it for one specialty.
@@ -146,10 +164,10 @@ test("hero 2 at one specialty describes that specialty, not a distribution of on
   // It must not keep asserting a population-level explanation with no instances.
   assert.doesNotMatch(s, /the opposite of the expected direction/);
   assert.match(s, /In Orthopedic Surgery/);
-  assert.match(s, /2223\.2% MORE exposure/);
-  assert.match(s, /11 non-participating providers measured against 20,699/);
-  // The national scalars stay true at every filter and still open the sentence.
-  assert.match(s, /only 1,130 of 1,175,213 providers \(0\.096%\)/);
+  assert.match(s, /2223\.2% LARGER/);
+  assert.match(s, /11 providers with non-participating records measured against 20,699/);
+  assert.match(s, /list price, not a patient's bill/);
+  assert.doesNotMatch(s, /exposure|1,130/);
 });
 
 test("hero 2's caveat at one thin specialty explains the badge, not a chart threshold", () => {
@@ -158,7 +176,7 @@ test("hero 2's caveat at one thin specialty explains the badge, not a chart thre
   // charted" while one was in fact charted, faded.
   assert.doesNotMatch(s, /are charted/);
   assert.match(s, /Why it is badged/);
-  assert.match(s, /11 non-participating providers/);
+  assert.match(s, /11 providers with non-participating records/);
   assert.match(s, /30 is the floor/);
   assert.match(s, /shown faded and labelled rather than hidden/);
 });
@@ -169,23 +187,23 @@ test("hero 2's caveat at one reliable specialty says why it is NOT badged", () =
     nonparStats: { specialties_compared: 1, positive: 0, negative: 1, measurable: 1,
       min_nonpar_providers: 30 } };
   assert.match(R.hero2Caveat(v), /Why it is not badged/);
-  assert.match(R.hero2Read(v), /In Dermatology.*LESS exposure/);
+  assert.match(R.hero2Read(v), /In Dermatology.*SMALLER/);
 });
 
 test("hero 2 with nothing to compare says so and drops the caveat", () => {
   const v = { nonpar: [], kpi: DATA.kpi,
     nonparStats: { specialties_compared: 0, positive: 0, negative: 0, measurable: 0,
       min_nonpar_providers: 30 } };
-  assert.match(R.hero2Read(v), /No specialty in this filter has providers on both sides/);
+  assert.match(R.hero2Read(v), /No specialty in this filter has both kinds of record/);
   assert.equal(R.hero2Caveat(v), "");
 });
 
 /* ── hero 3 ──────────────────────────────────────────────────────────────── */
 
-test("hero 3 national prose is unchanged", () => {
+test("hero 3 national prose names billing providers, not prescribers", () => {
   assert.equal(R.hero3Read(nationalView()),
     "Reading it: across 221,364 providers who billed at least one drug code, the top 1% of "
-    + "prescribers account for 48.9% of it, and the top 10% for 86.6%. A Gini of 0.906 is "
+    + "them account for 48.9% of it, and the top 10% for 86.6%. A Gini of 0.906 is "
     + "extreme concentration — for scale, US household income sits near 0.49. Much of this "
     + "is structural: infusion-heavy specialties buy and bill expensive biologics, so a few "
     + "practices carry enormous drug volume legitimately.");

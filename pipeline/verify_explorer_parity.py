@@ -175,20 +175,12 @@ check(
         )
         SELECT COUNT(*) FROM per_code
         WHERE f_svcs >= 1000 AND o_svcs >= 1000
-          AND (f_pymt / f_svcs) < (o_pymt / o_svcs)
+          AND ROUND(f_pymt / f_svcs, 2) < ROUND(o_pymt / o_svcs, 2)
     """).fetchone()[0],
     PAYLOAD["site_stats"]["o_gt_f"],
-    # Ruling R8: tol=5 is the mart's own tie count (972 - 830 - 137 = 5), not
-    # an arbitrary bump. The mart computes its F/O per-service averages as a
-    # weighted average of the row-level Avg_Mdcr_Pymt_Amt, cast through
-    # DECIMAL(18,2) at each step; for 5 codes that double-rounding collapses
-    # the true difference to identical cents (site_ratio exactly 1.0), and
-    # publish_dashboard.py excludes ties from both f_gt_o and o_gt_f. Our
-    # cube sums exact float64 totals with no intermediate rounding, so it
-    # resolves 3 of those 5 near-ties (81003, J7328, J2001) to the
-    # office-cheaper side instead of a tie. A genuine predicate error would
-    # move this count by hundreds, so tol=5 still catches real drift.
-    tol=5,
+    # Compared at the cent, like the mart: 5 codes differ by less than that
+    # (81003: $2.1887 vs $2.1903) and are ties, not wins for either setting.
+    tol=0,
 )
 
 print()

@@ -102,6 +102,9 @@
     }
     return Object.entries(acc).map(([state, a]) => ({
       state, ...a, perBene: a.benes > 0 ? a.premium / a.benes : null,
+      // premium = paid - standardized, so paid - premium is the standardized base.
+      // The rate is what compares states; the dollar premium grows with state size.
+      rate: a.pymt - a.premium > 0 ? a.premium / (a.pymt - a.premium) : null,
     }));
   }
 
@@ -272,31 +275,33 @@
 
     staticTable("tGeo", [
       { h: "State", left: true, get: (r) => r.state },
+      { h: "Vs. standardized", get: (r) => (r.rate === null ? "—" : pct(r.rate)) },
       { h: "Per beneficiary-proxy", get: (r) => (r.perBene === null ? "—" : money(r.perBene, 2)) },
       { h: "Geographic premium", get: (r) => money(r.premium) },
       { h: "Medicare paid", get: (r) => money(r.pymt) },
-    ], rows.slice().sort((a, b) => (b.perBene || 0) - (a.perBene || 0)));
+    ], rows.slice().sort((a, b) => (b.rate || 0) - (a.rate || 0)));
     document.getElementById("ramp").innerHTML = hero1Legend(rows, bound);
     document.getElementById("rampScale").textContent = hero1Ramp(drawn, bound, lo, hi);
 
-    // tornado: extremes at both ends, by total premium
-    const sorted = rows.slice().sort((a, b) => b.premium - a.premium);
-    const top = sorted.slice(0, 10), bot = sorted.slice(-10).reverse();
-    const pick = top.concat(bot).filter((v, i, a) =>
-      a.findIndex(x => x.state === v.state) === i);
-    pick.sort((a, b) => b.premium - a.premium);
+    // Extremes at both ends, by RATE. Mapped states only: a territory with a few
+    // hundred thousand dollars of billing posts a rate no state can match (MP reads
+    // -9.5% on $0.3M). A filter that selects nothing but territories still shows them.
+    const sorted = (drawn.length ? drawn : rows).filter(r => r.rate !== null)
+      .sort((a, b) => b.rate - a.rate);
+    const pick = sorted.length > 20
+      ? sorted.slice(0, 10).concat(sorted.slice(-10)) : sorted;
 
-    mountSvg("cGeo", "Largest net senders and receivers", {
+    mountSvg("cGeo", "Highest and lowest adjustment rates", {
       rows: pick,
       label: (r) => r.state,
-      value: (r) => r.premium,
-      fmt: moneyTick,
-      fmtValue: (v) => money(v),
+      value: (r) => r.rate,
+      fmt: (v) => pct(v, 0),
+      fmtValue: (v) => pct(v),
       signed: true,
-      axisTitle: "Geographic premium (paid − standardized)",
-      aria: "Largest net senders and receivers of geographic premium, by state",
-      tip: (r) => ({ label: r.state, value: `${money(r.premium)} premium`,
-                     note: `${money(r.pymt)} total Medicare paid` }),
+      axisTitle: "Medicare paid vs. the standardized amount",
+      aria: "States with the highest and lowest geographic adjustment rates",
+      tip: (r) => ({ label: r.state, value: `${pct(r.rate)} vs. standardized`,
+                     note: `${money(r.premium)} on ${money(r.pymt)} paid` }),
     });
 
     document.getElementById("h1read").textContent = hero1Read(sorted);
@@ -314,7 +319,7 @@
      sentences they were never written for: hero 1 naming one state as both
      extremes with a $0.00 spread between them. */
   const POLICY = "Geographic adjustment is deliberate Medicare policy (wages and "
-    + "rent differ); the magnitude is what is worth seeing.";
+    + "rent differ); its size is what is worth seeing.";
 
   function hero1Read(sorted) {
     if (!sorted.length) {
@@ -324,23 +329,29 @@
       // A spread needs two cohorts. Naming the same state as both extremes and
       // reporting $0.00 between them reads as a broken calculation.
       const one = sorted[0];
-      return `Reading it: this filter selects a single cohort. ${one.state} bills `
+      return `Reading it: this filter selects a single cohort. ${one.state} providers were paid `
         + `${money(Math.abs(one.premium))} ${one.premium >= 0 ? "more" : "less"} than the `
-        + `geographically standardized amount for the same work`
+        + `geographically standardized amount for the same services`
         // Math.abs on BOTH figures: "more"/"less" above already carries the
         // direction, so a signed per-beneficiary value reads as a double
-        // negative ("bills $4.5K less … -$1.29 per beneficiary-proxy").
+        // negative ("$4.5K less … -$1.29 per beneficiary-proxy").
         + `${Number.isFinite(one.perBene)
             ? ` — ${money(Math.abs(one.perBene), 2)} per beneficiary-proxy` : ""}. `
         + `Comparing states needs more than one selected, so there is no spread to rank. `
         + POLICY;
     }
     const mx = sorted[0], mn = sorted[sorted.length - 1];
-    return `Reading it: ${mx.state} bills ${money(mx.premium)} more than the geographically `
-      + `standardized amount for the same work, while ${mn.state} bills `
-      + `${money(Math.abs(mn.premium))} less — a spread of `
-      + `${money(mx.premium - mn.premium)} attributable to location, not medicine. `
-      + POLICY;
+    const byDollars = sorted.slice().sort((a, b) => b.premium - a.premium);
+    const most = byDollars[0], least = byDollars[byDollars.length - 1];
+    const dir = (v, up, down) => (v >= 0 ? up : down);
+    const abs = (v) => pct(Math.abs(v));
+    const usd = (r) => `${r.state} (${money(Math.abs(r.premium))} `
+      + `${dir(r.premium, "above", "below")})`;
+    return `Reading it: on the same 50 high-volume services, Medicare paid ${mx.state} providers `
+      + `${abs(mx.rate)} ${dir(mx.rate, "more", "less")} than the standardized amount and `
+      + `${mn.state} providers ${abs(mn.rate)} ${dir(mn.rate, "more", "less")}. In dollars the `
+      + `extremes are ${usd(most)} and ${usd(least)}, but those totals scale with how much care `
+      + `a state delivers, so the rate is the fair comparison. ${POLICY}`;
   }
 
   function hero1Ramp(drawn, bound, lo, hi) {
@@ -380,7 +391,7 @@
          reliability  filled (ok) vs hollow (thin / very-thin)
          selection    the --seal band behind the row, plus the label going to ink */
     const h2title = `Specialties with at least ${st.min_nonpar_providers} `
-      + `non-participating providers`
+      + `providers with non-participating records`
       + (forced ? ` · plus ${hi}, hollow as a thin sample` : "");
     mountSvg("cNonPar", h2title, {
       rows: ok,
@@ -396,11 +407,11 @@
       emphasis: (label) => label === hi,
       family: T().sans,
       highlight: (d) => !!hi && d.specialty === hi,
-      axisTitle: "Non-participating exposure vs. participating",
-      aria: "Non-participating patient exposure by specialty",
+      axisTitle: "Billed-minus-paid gap, non-participating vs. participating",
+      aria: "Billed-minus-paid gap on non-participating records by specialty",
       tip: (d) => ({
         label: d.specialty,
-        value: `${pct(d.premium_pct)} ${d.premium_pct < 0 ? "lower" : "higher"} patient exposure`,
+        value: `${pct(d.premium_pct)} ${d.premium_pct < 0 ? "smaller" : "larger"} billed-minus-paid gap`,
         note: `participating ${money(d.exp_y)}/beneficiary (${count(d.n_y)} providers) · `
           + `non-participating ${money(d.exp_n)}/beneficiary (${count(d.n_n)} providers)`,
       }),
@@ -421,16 +432,16 @@
       aria: "Participating and non-participating provider counts by specialty",
       tip: (d) => ({ label: d.specialty, value: `${count(d.n_y)} participating`,
                      note: `${count(d.n_n)} non-participating` }),
-      legend: ["Participating providers", "Non-participating providers"],
+      legend: ["Providers with participating records", "With non-participating records"],
     }, "dumbbellPlot");
 
     staticTable("tNonPar", [
       { h: "Specialty", left: true, get: (d) => d.specialty },
-      { h: "Patient exposure", get: (d) => pct(d.premium_pct) },
+      { h: "Gap vs. participating", get: (d) => pct(d.premium_pct) },
       { h: "Participating $/benef.", get: (d) => money(d.exp_y, 2) },
       { h: "Non-participating $/benef.", get: (d) => money(d.exp_n, 2) },
-      { h: "Participating providers", get: (d) => count(d.n_y) },
-      { h: "Non-participating", get: (d) => count(d.n_n) },
+      { h: "Providers, participating records", get: (d) => count(d.n_y) },
+      { h: "Providers, non-participating records", get: (d) => count(d.n_n) },
       // The threshold the chart encodes as filled-vs-hollow, said in words.
       { h: "Cohort", left: true, get: (d) => (d.measurable ? "At or above threshold" : "Thin") },
     ], ok);
@@ -439,33 +450,29 @@
     document.getElementById("h2caveat").textContent = hero2Caveat(view);
   }
 
+  /* The metric is submitted charge minus Medicare payment. No patient is billed that:
+     their share is the ALLOWED amount minus the payment, and the submitted charge is
+     a list price. The prose has to say so every time it quotes the number. */
+  const LIST_PRICE = "The billed charge is a list price, not a patient's bill, and the two "
+    + "groups bill different mixes of procedures.";
+
   function hero2Read(view) {
-    const st = view.nonparStats, k = view.kpi;
-    // The national participation scalars are true at every filter, so they open
-    // the sentence in all three branches.
-    const national = `only ${count(k.nonpar_providers)} of ${count(k.n_providers)} providers `
-      + `(${pct(k.nonpar_pct, 3)}) are non-participating`;
+    const st = view.nonparStats;
     if (!st.specialties_compared) {
-      return `Reading it: ${national}. No specialty in this filter has providers on both `
-        + `sides of that line, so there is nothing to compare here.`;
+      return "No specialty in this filter has both kinds of record, so there is nothing "
+        + "to compare here.";
     }
     if (st.specialties_compared === 1) {
-      // A distribution across a population of one is not a distribution, and the
-      // national sentence explained a phenomenon with zero instances ("0 show
-      // non-participating providers leaving patients with LESS exposure").
       const d = view.nonpar[0];
-      const dir = d.premium_pct >= 0 ? "MORE" : "LESS";
-      return `Reading it: ${national}. In ${d.specialty}, non-participating providers leave `
-        + `patients with ${pct(Math.abs(d.premium_pct))} ${dir} exposure per beneficiary than `
-        + `their participating peers — ${money(d.exp_n)} against ${money(d.exp_y)} — on `
-        + `${count(d.n_n)} non-participating providers measured against ${count(d.n_y)} `
-        + `participating ones.`;
+      return `Reading it: In ${d.specialty}, the billed-minus-paid gap is `
+        + `${pct(Math.abs(d.premium_pct))} ${d.premium_pct >= 0 ? "LARGER" : "SMALLER"} on `
+        + `non-participating records — ${money(d.exp_n)} against ${money(d.exp_y)} per `
+        + `beneficiary-proxy — on ${count(d.n_n)} providers with non-participating records `
+        + `measured against ${count(d.n_y)} with participating ones. ${LIST_PRICE}`;
     }
-    return `Reading it: ${national}. Of ${st.specialties_compared} `
-      + `specialties where both groups appear, ${st.negative} show non-participating providers `
-      + `leaving patients with LESS exposure, not more — the opposite of the expected direction. `
-      + `The likeliest explanation is case mix rather than generosity: the tiny non-par cohorts `
-      + `bill a different, cheaper mix of procedures.`;
+    return `Reading it: Of ${st.specialties_compared} specialties with both kinds of record, `
+      + `${st.negative} show a smaller billed-minus-paid gap on the non-participating ones. `
+      + `That does not mean patients pay less. ${LIST_PRICE}`;
   }
 
   function hero2Caveat(view) {
@@ -474,24 +481,24 @@
     if (st.specialties_compared === 1) {
       const d = view.nonpar[0];
       if (d.measurable) {
-        return `Why it is not badged: ${count(d.n_n)} non-participating providers is at or above `
+        return `Why it is not badged: ${count(d.n_n)} providers with non-participating records is at or above `
           + `the ${count(st.min_nonpar_providers)} this dashboard treats as a stable denominator, `
           + `so the ratio is read as a measurement rather than an artifact.`;
       }
       // This is the canonical guardrail case (Orthopedic Surgery, n=11). The
       // number stays on screen, faded and badged -- suppressing it would hide the
       // very artifact this panel exists to name.
-      return `Why it is badged: ${count(d.n_n)} non-participating providers is too small a `
+      return `Why it is badged: ${count(d.n_n)} providers with non-participating records is too small a `
         + `denominator for a stable ratio — a handful of unusual bills moves it by hundreds of `
         + `percent, which is why ${count(st.min_nonpar_providers)} is the floor for treating one `
         + `as a finding. It is shown faded and labelled rather than hidden, because the `
         + `denominator artifact is itself the point.`;
     }
-    return `Why the threshold: all ${st.positive} specialties showing a positive premium rest on `
-      + `11 or fewer non-participating providers. Orthopedic Surgery's apparent +2,223% is `
+    return `Why the threshold: all ${st.positive} specialties showing a larger gap rest on `
+      + `11 or fewer providers with non-participating records. Orthopedic Surgery's +2,223% is `
       + `11 providers measured against 20,699 — a denominator artifact, not a finding, which `
       + `is why only the ${st.measurable} specialties with at least `
-      + `${st.min_nonpar_providers} non-par providers are charted.`;
+      + `${st.min_nonpar_providers} such providers are charted.`;
   }
 
   /* ── HERO 3 ─────────────────────────────────────────────────────────────── */
@@ -596,7 +603,7 @@
       ].filter((r) => r.y != null));
 
     staticTable("tLorenz", [
-      { h: "Share of prescribers", left: true, get: (r) => r.label },
+      { h: "Share of drug-billing providers", left: true, get: (r) => r.label },
       { h: "Share of drug spend", get: (r) => pct(r.y) },
     ], deciles);
 
@@ -618,7 +625,7 @@
     }
     const bits = [];
     if (Number.isFinite(k.lorenz_top1))
-      bits.push(`the top 1% of prescribers account for ${pct(k.lorenz_top1)} of it`);
+      bits.push(`the top 1% of them account for ${pct(k.lorenz_top1)} of it`);
     if (Number.isFinite(k.lorenz_top10))
       bits.push(`the top 10% for ${pct(k.lorenz_top10)}`);
     // A cohort of one has no distribution, so the SQL returns no Gini for it.
@@ -722,8 +729,8 @@
           ? "—" : d[t].toFixed(2) + "x"}</td>`).join("") + `</tr>`).join("")}</tbody>`;
 
     // Rank tiers by their mean markup across the shared codes, rather than assuming
-    // a direction. The data runs opposite to the intuition that physicians bill
-    // highest: PAs and NPs submit the larger multiples on identical codes.
+    // a direction. The ratio alone cannot say WHY a tier ranks high; the prose below
+    // names the denominator because the charges themselves barely differ.
     const means = tiers.map(t => {
       const vals = rows.map(d => d[t]).filter(v => v !== null && v !== undefined);
       return { t, mean: vals.reduce((a, b) => a + b, 0) / (vals.length || 1), n: vals.length };
@@ -741,19 +748,17 @@
     }
 
     document.getElementById("h4read").textContent = (means.length >= 2 && widest)
-      ? `Reading it: the order runs opposite to the intuition that physicians bill the most. `
-        + `Averaged across these six codes, ${TIER_LABELS[means[0].t]} submit the highest `
+      ? `Reading it: averaged across these six codes, ${TIER_LABELS[means[0].t]} post the highest `
         + `multiple of the allowed amount (${means[0].mean.toFixed(2)}x) and `
         + `${TIER_LABELS[means[means.length - 1].t]} the lowest `
         + `(${means[means.length - 1].mean.toFixed(2)}x), with `
         + `${TIER_LABELS[means.find(m => m.t === "md") ? "md" : means[1].t]} at `
         + `${(means.find(m => m.t === "md") || means[1]).mean.toFixed(2)}x. The widest single-code `
-        + `spread is ${widest.d.hcpcs}, where ${TIER_LABELS[widest.hi.t]} submit `
+        + `spread is ${widest.d.hcpcs}, where ${TIER_LABELS[widest.hi.t]} post `
         + `${widest.hi.v.toFixed(2)}x against ${TIER_LABELS[widest.lo.t]} at `
-        + `${widest.lo.v.toFixed(2)}x — ${widest.spread.toFixed(2)}x apart for identical work. `
-        + `Medicare's allowed amount barely moves between tiers, so the gap is in what gets `
-        + `asked for, not what gets paid. Credentials are parsed from a free-text CMS field, so `
-        + `tier assignment is approximate.`
+        + `${widest.lo.v.toFixed(2)}x. For nurse practitioners and PAs, a higher ratio mostly `
+        + `reflects a lower denominator: Medicare's allowed amount for them is set below the `
+        + `physician rate, while the charges they submit are about the same.`
       : "Not enough overlapping tier coverage on the shared codes to compare.";
   }
 
@@ -927,8 +932,7 @@
       ["Procedure codes", count(k.n_hcpcs), "distinct HCPCS"],
       ["Drug-spend Gini", (k.gini ?? "—").toString(),
         `top 1% bill ${pct(k.lorenz_top1)} of it`],
-      ["Non-participating", pct(k.nonpar_pct, 3),
-        `${count(k.nonpar_providers)} of ${count(k.n_providers)} providers`],
+      ["Records", count(m.source_rows), "provider × procedure × setting"],
       ["Facility pays less", `${count(payload.site_stats.o_gt_f)} / `
         + `${count(payload.site_stats.n_codes)}`, "codes, on the professional fee"],
     ];
@@ -937,7 +941,7 @@
       + `<div class="note">${n}</div></div>`).join("");
 
     document.getElementById("prov").innerHTML =
-      `${count(m.source_rows)} claim rows · CMS ${m.data_year} · `
+      `${count(m.source_rows)} provider-service records · CMS ${m.data_year} · `
       + `<code>${m.cms_file}</code> · Gold layer rebuilt ${m.generated}`;
     document.getElementById("srcLink").href = m.cms_url;
     document.getElementById("foot").textContent =

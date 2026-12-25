@@ -38,6 +38,7 @@ const view = {
 P.renderHero3(view);
 P.renderHero4(view);
 P.renderHero5(view);
+P.renderStatics(DATA);
 const lorenz = hosts.cLorenz.innerHTML;
 const site = hosts.cSite.innerHTML;
 const cred = hosts.cCred.innerHTML;
@@ -267,3 +268,20 @@ test("the Lorenz table's top-N rows agree with the KPI ribbon", () => {
     `bottom 90% (${b90}) and top 10% (${t10}) should sum to 100`);
 });
 
+
+test("hero 4 blames the denominator, not what NPs and PAs ask for", () => {
+  /* The page used to say "Medicare's allowed amount barely moves between tiers, so
+     the gap is in what gets asked for". Measured, it is the reverse: charges sit
+     within about 3% of physicians' and the allowed amount is about 17% lower. */
+  const s = hosts.h4read.textContent;
+  assert.doesNotMatch(s, /barely moves|asked for/);
+  assert.match(s, /allowed amount/);
+  assert.match(s, /lower denominator/);
+});
+
+test("the KPI ribbon does not count non-participating providers", () => {
+  // The flag is per provider x procedure x setting, so no provider count exists.
+  assert.doesNotMatch(hosts.kpis.innerHTML, /articipating/);
+  assert.match(hosts.kpis.innerHTML, /9,660,252/);
+  assert.doesNotMatch(hosts.prov.innerHTML, /claim rows/);
+});

@@ -61,9 +61,9 @@ bottom. Slicers go in a left rail, synced across pages with View → Sync slicer
 
 ### Page 1 — Overview
 - **KPI cards:** `Medicare Paid`, `Providers`, `Procedure Codes`,
-  `Non-Participating Share`, `Drug Share of Payments`
+  `Drug Share of Payments`
 - **Map:** filled map on `dim_geography[state_abrvtn]`, colour saturation
-  `Geographic Premium`, diverging red–white–blue with the midpoint pinned at 0
+  `Geographic Premium %` (the dollar measure only ranks states by size), diverging red–white–blue with the midpoint pinned at 0
 - **Bar:** top 15 `dim_hcpcs[hcpcs_cd]` by `Medicare Paid`
 - **Slicers:** `dim_geography[state_abrvtn]`, `dim_provider[ruca_bucket]`
 
@@ -76,14 +76,15 @@ bottom. Slicers go in a left rail, synced across pages with View → Sync slicer
   `geo_premium_per_bene`
 
 ### Page 3 — Participation
-- **KPI cards:** `Non-Participating Providers` (1,130), `Non-Participating Share` (0.096%)
+- **KPI cards:** none. The participation flag is per service, so there is no provider count to show
+  (see the note in [`MEASURES.md`](MEASURES.md))
 - **Bar:** `Non-Par Premium % (reliable only)` by `gold_hero_non_par_premium[specialty]`
   — use the guarded measure, or the chart is dominated by 11-provider artifacts
 - **Clustered bar:** `n_providers_Y` vs `n_providers_N` by specialty, **log scale**
   (Format → Y axis → Scale type → Log). The cohorts differ by three orders of
-  magnitude, and that disparity is the actual finding.
-- **Text box:** the caveat — 31 of 36 comparable specialties run *opposite* to the
-  expected direction
+  magnitude, which is why the ratios are fragile.
+- **Text box:** the caveat — this is a list-price gap, not a patient's bill. On matched
+  services the share Medicare leaves unpaid is the same in both groups (27.4% vs 27.1%)
 
 ### Page 4 — Drug concentration
 - **KPI cards:** `Drug Paid`, `Drug Share of Payments`, `Drug-Dependent Providers`,
@@ -152,7 +153,7 @@ the order. Slots 1–4 are what the shared-E&M chart uses.
 ## Checks before you call it done
 
 - `Medicare Paid` = **$93.72B**, `Providers` = **1,175,213**, `Procedure Codes` = **6,405**
-- `Non-Participating Share` = **0.096%**
+- `Non-Participating Share` = **0.096%** (checks the import only; not a finding)
 - `Top 1% Share of Drug Spend` = **48.9%**
 - `Codes Paying More in Facility` = **137**
 - Every page's numbers match `docs/data.json` and the live dashboard

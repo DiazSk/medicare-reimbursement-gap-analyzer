@@ -57,10 +57,21 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-local.txt
       - uses: actions/cache@v4
+        id: jars
         with:
           path: ~/.ivy2
-          key: ivy-${{ hashFiles('requirements-local.txt') }}
+          key: delta-jars-${{ hashFiles('requirements-local.txt') }}
       - run: pip install -r requirements-local.txt
+      # Spark fetches the Delta jars from Maven at startup and gives up on the first miss.
+      - name: Fetch the Delta jars
+        if: steps.jars.outputs.cache-hit != 'true'
+        env: { LAKEHOUSE_LOCAL_ROOT: /tmp/lakehouse, PYTHONPATH: notebooks }
+        run: |
+          for attempt in 1 2 3; do
+            python -c "import utils; from pyspark.sql import SparkSession; SparkSession.builder.getOrCreate().stop()" && exit 0
+            sleep $((attempt * 15))
+          done
+          exit 1
       - run: python -m pytest ${{ matrix.tests }} -q
 
   static:

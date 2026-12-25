@@ -104,8 +104,8 @@ LOCAL_CORES = 8  # not local[*]; leaves headroom so the laptop stays usable
 SHUFFLE_PARTITIONS = int(os.getenv("LAKEHOUSE_SHUFFLE_PARTITIONS", "32"))
 
 
-# Google's mirror of Maven Central, tried only after Central itself. Some shared CI
-# addresses are refused by Central for as long as the job runs.
+# Google's mirror of Maven Central, tried only after Central itself. Two CI jobs could not
+# resolve the Delta jar from Central, one through three attempts, while others could.
 MAVEN_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
 
 

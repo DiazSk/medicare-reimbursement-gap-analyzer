@@ -6,16 +6,16 @@
 
 ### ⟶ **[Open the live dashboard](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/)** · **[Query the data yourself](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/explore.html)**
 
-**Pipeline** `PySpark 3.5` · `Delta Lake` · `Azure Databricks` · `ADLS Gen2` · `Azure Data Factory` · `Key Vault` · `Microsoft Entra ID` · `Terraform` · `Python 3.11` · `SQL` · `Parquet`<br>
+**Pipeline** `PySpark` · `Delta Lake` · `Databricks` · `Unity Catalog` · `Asset Bundles` · `GitHub Actions` · `Python 3.11` · `SQL` · `Parquet`<br>
 **Serving** `DuckDB` · `DuckDB-WASM` · `WebAssembly` · hand-drawn SVG · `marimo` · `Plotly` · Power BI-ready star schema
 
 |  |  |
 |---|---|
 | **Scale** | 48,531,184 provider-service records, 2020–2024 · about 3 GB of source per year |
 | **Incremental** | Each year loads on its own; rerunning or replacing one leaves the others untouched · provider history as SCD type 2 |
-| **Runtime** | About **3 to 6 minutes** per year on a laptop, including the checks |
+| **Runtime** | About **3 to 6 minutes** per year on a laptop, 4 on Databricks serverless, including the checks |
 | **Serving** | Static site, **no backend** — DuckDB compiled to WebAssembly queries pre-aggregated Parquet client-side |
-| **Rigor** | 25 data-quality checks, each proven able to fail · 13 parity assertions · 346 automated tests in CI |
+| **Rigor** | 25 data-quality checks, each proven able to fail · 13 parity assertions · 354 automated tests in CI |
 | **Honesty** | Published claims get audited, and [the corrections are public](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/#corrections) |
 
 ---
@@ -46,7 +46,8 @@ Figures are for 2024. Before loading the other years I [wrote down three more pr
 
 ## What's technically interesting
 
-- **One variable switches cloud → laptop.** Every path resolves through one function, so `LAKEHOUSE_LOCAL_ROOT` redirects the whole pipeline — no fork. That mattered when the Azure subscription was retired mid-project.
+- **The same notebooks run in three places.** Every table name resolves through [one function](notebooks/utils/paths.py), so a laptop folder, Unity Catalog on Databricks and ADLS on Azure need no forks. That mattered when the Azure subscription was retired mid-project.
+- **A schedule that usually does nothing.** The [Databricks job](databricks.yml) asks CMS each month for its newest release and stops after one task if it already has it. When there is one, the checks run *before* the marts, so a failed check leaves the marts as they were.
 - **A year is the unit of work.** CMS republishes old years, so [`ingest.py`](pipeline/ingest.py) checks each file's size, header and row count against CMS and logs its hash. A load replaces exactly one year, and loading it twice changes nothing.
 - **Provider history without `MERGE`.** Years can arrive in any order, and an out-of-order merge corrupts history. `dim_provider` is rebuilt from the yearly table by comparing each provider's consecutive years, so 2022 loaded after 2024 gives the same answer. A missing year is treated as CMS hiding a small practice, not as the provider leaving. Of 1,528,463 providers, 205,853 changed specialty, credential, state or ZIP at least once.
 - **A database in the browser.** Gold compiles to tiered Parquet; DuckDB-WASM reads it by HTTP range request, so the 56 MB detail tier is *never downloaded*.
@@ -63,7 +64,7 @@ Figures are for 2024. Before loading the other years I [wrote down three more pr
 ```bash
 uv venv --python 3.11 .venv-local && uv pip install --python .venv-local/bin/python -r requirements-local.txt
 .venv-local/bin/python pipeline/ingest.py 2024              # download and verify one year, 3 GB, resumable
-.venv-local/bin/python pipeline/run_local.py --year 2024    # Bronze → Silver → Gold → checks, about 5 min
+.venv-local/bin/python pipeline/run_local.py --year 2024    # Bronze → Silver → Gold, checks, marts: about 5 min
 .venv-local/bin/python pipeline/publish_dashboard.py        # rebuild the page from the latest loaded year
 .venv-local/bin/python -m pytest notebooks/tests -q         # the same transforms on a small fixture
 python3 -m http.server -d docs 8000                         # http://localhost:8000
@@ -91,13 +92,14 @@ The dotted path is the original Azure execution; the solid path is how it runs t
 
 | Notebook | Output |
 |---|---|
+| `cms_to_landing` | The current CMS release, downloaded and verified (Databricks only; `ingest.py` does it locally) |
 | `00_landing_to_bronze` | One verified CMS file into its year of Bronze |
 | `01_bronze_to_silver` | Typed Silver Delta table, 28 explicit casts |
 | `02_silver_to_gold_dims` | `provider_year`, `dim_provider` (SCD type 2), `dim_hcpcs`, `dim_geography`, `ref_national_totals` |
 | `03_silver_to_gold_fact` | `fact_provider_service` — grain `NPI × HCPCS × place-of-service` |
 | `04_gold_hero_marts` | `ref_basket`, the 5 hero marts, `gold_trend_yearly` |
 | `99_dq_checks` | 25 checks: domains, unique keys, orphaned keys, unbroken provider history, and row and dollar reconciliation across layers and against CMS's national totals. Results go to `ops/dq_results` |
-| `100_register_tables` | Hive metastore registration (Databricks only) |
+| `100_register_tables` | Hive metastore registration (Azure only; Unity Catalog needs no such step) |
 
 **Key helpers.** `utils/paths.py` is the path chokepoint every path flows through. `utils/__init__.py` runs before any SparkSession and supplies the `dbutils` shim plus `PYSPARK_SUBMIT_ARGS` — in `local[*]` the driver *is* the executor, so the 9 GB heap must be set before the JVM starts.
 
@@ -149,9 +151,22 @@ The filter delta reproduces **exactly** — that's the signal the transformation
 </details>
 
 <details>
-<summary><b>Other ways to run it</b> — Azure, marimo, Power BI</summary>
+<summary><b>Other ways to run it</b> — Databricks, Azure, marimo, Power BI</summary>
 
-**Azure Databricks (original path, still intact).** Requires a subscription.
+**Databricks (free).** Works on a [Free Edition](https://www.databricks.com/learn/free-edition) workspace. The job downloads from CMS itself.
+
+```bash
+databricks auth login
+databricks bundle deploy -t prod
+databricks bundle run medicare_lakehouse -t prod                       # the newest year
+databricks bundle run medicare_lakehouse -t prod --params year=2023    # any other, after 2024
+```
+
+The first production run, 25 December 2026, loaded 2024 unattended: 3 GB downloaded and verified in 59 seconds, 9,781,251 records through all 25 checks and the marts in 4 min 21 s of compute (10.9 minutes with serverless start-up). [`compare_databricks.py`](pipeline/compare_databricks.py) then compared it with the laptop build: **13 of 13 tables matched**, row counts and every numeric column. Only 2024 is loaded there; the dashboard's five-year trend comes from the laptop build. A run with a duplicated row stopped at the checks and built no marts, and a run with nothing new stopped after the first task.
+
+Serverless compute refuses `cache()`, so [`io.py`](notebooks/utils/io.py) skips it there, and it treats a bad cast as an error, so the laptop and CI now do too.
+
+**Azure (original path, retired).** Requires a subscription.
 
 ```bash
 cd infrastructure && terraform init
@@ -160,7 +175,7 @@ az ad sp credential reset --id <your-sp-app-id>
 az keyvault secret set --vault-name kv-healthcare-plat-dev --name sp-databricks-client-secret --value '<rotated-secret>'
 ```
 
-Terraform provisions the resource group, ADLS Gen2 (HNS, TLS 1.2, LRS), Key Vault, role assignment, Data Factory and a Premium Databricks workspace. Upload `notebooks/`, attach a Photon cluster with **10-minute auto-terminate** (a standing FinOps invariant), and run `00 → 01 → 02 → 03 → 04 → 99 → 100` with the `source_year` widget set. Leave `LAKEHOUSE_LOCAL_ROOT` unset and the `abfss://` paths apply automatically.
+Terraform provisions the resource group, ADLS Gen2 (HNS, TLS 1.2, LRS), Key Vault, role assignment, Data Factory and a Premium Databricks workspace. Upload `notebooks/`, attach a Photon cluster with **10-minute auto-terminate** (a standing FinOps invariant), and run `00 → 01 → 02 → 03 → 99 → 04 → 100` with the `source_year` widget set. Set `AZURE_STORAGE_ACCOUNT` on the cluster and every table resolves to an `abfss://` path.
 
 **Authentication.** Databricks reads the SP client secret from a Key-Vault-backed scope, which authenticates to ADLS via OAuth 2.0 client credentials. Locally there is no authentication at all: `configure_adls_oauth()` returns early and the `dbutils.secrets` shim *raises* rather than returning a placeholder. No secret has ever been committed — verified across full history.
 
@@ -189,7 +204,9 @@ pipeline/                  # Local reproduction harness (no Azure)
 ├── run_local.py           # Run the notebook chain for one year in one JVM
 ├── publish_dashboard.py   # Gold → payload, chained into the builder + parity gate
 ├── build_explorer_data.py # Gold → tiered Parquet
+├── releases.json          # CMS releases the dashboard was built from
 ├── page_facts.py          # Fill the numbers quoted in the page's prose
+├── compare_databricks.py  # One year on Databricks against the local build
 ├── stamp_assets.py        # Content-hash the dashboard's script/style tags
 ├── verify_explorer_parity.py
 └── RUN_LOG.md             # Transcript of real runs
@@ -198,6 +215,8 @@ notebooks/                 # PySpark medallion (Databricks OR local), thin calle
 ├── utils/                 # transforms.py is the logic; dq.py the checks; paths.py the chokepoint
 └── tests/                 # Spark tests, including the whole chain end to end
 
+databricks.yml             # The pipeline as a scheduled Databricks job
+.github/workflows/         # CI, and a monthly check for new CMS releases
 powerbi/                   # MODEL.md · MEASURES.md · BUILD_GUIDE.md
 dashboard/                 # marimo reactive app
 infrastructure/            # Terraform IaC

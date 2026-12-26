@@ -272,9 +272,9 @@
       <code>DECIMAL(18,2)</code> money and <code>DECIMAL(12,6)</code> ratios) &rarr; Gold
       (dimensions, one fact table, five hero marts and a yearly trend), in PySpark on Delta
       Lake. Each year loads on its own, so reloading one leaves the others alone, and provider
-      attributes keep their history. Originally executed
-      on Azure Databricks over ADLS Gen2; now reproducible locally from the public source,
-      since the Azure subscription is retired.</li>
+      attributes keep their history. The same
+      notebooks run as a scheduled Databricks job and on a laptop. The figures here come from
+      the laptop build, which holds all five years.</li>
 
     <li><strong>Suppression hides about a fifth of the money.</strong> CMS withholds any
       provider-service row covering fewer than 11 beneficiaries. Its national file, which is

@@ -61,6 +61,17 @@ ROWS = [
 ]
 
 
+def geo_row(level="National", code="99213", drug="N", svcs="2500", paid="100"):
+    return {"Rndrng_Prvdr_Geo_Lvl": level, "HCPCS_Cd": code, "HCPCS_Drug_Ind": drug,
+            "Place_Of_Srvc": "O", "Tot_Srvcs": svcs, "Avg_Mdcr_Alowd_Amt": "120",
+            "Avg_Mdcr_Pymt_Amt": paid}
+
+
+# ROWS hold $196,496.00 of non-drug and $10,938.00 of drug payment.
+GEO_ROWS = [geo_row(), geo_row(code="J1100", drug="Y", svcs="15000", paid="0.8"),
+            geo_row(level="State")]
+
+
 @pytest.fixture(scope="session")
 def spark():
     import utils  # noqa: F401  (sets PYSPARK_SUBMIT_ARGS)
@@ -75,12 +86,14 @@ def spark():
 
 @pytest.fixture(scope="session")
 def make_raw(spark):
-    from utils.schemas import CMS_RAW_SCHEMA
+    from pyspark.sql import functions as F
 
-    names = [f.name for f in CMS_RAW_SCHEMA.fields]
+    from utils.schemas import RAW_SCHEMAS
 
-    def make(rows):
-        return spark.createDataFrame([[r.get(n) for n in names] for r in rows], CMS_RAW_SCHEMA)
+    def make(rows, dataset="provider_service", year=2023):
+        schema = RAW_SCHEMAS[dataset]
+        return (spark.createDataFrame([[r.get(n) for n in schema.names] for r in rows], schema)
+                     .withColumn("source_year", F.lit(year)))
 
     return make
 
@@ -92,9 +105,14 @@ def tables(make_raw):
 
     bronze = make_raw(ROWS)
     silver = T.to_silver(bronze, 2023).cache()
+    provider_year = T.build_provider_year(silver).cache()
+    history = T.build_dim_provider(provider_year)
     built = {
         "bronze": bronze, "silver": silver, "fact": T.build_fact(silver),
-        "dim_provider": T.build_dim_provider(silver), "dim_hcpcs": T.build_dim_hcpcs(silver),
+        "provider_year": provider_year, "dim_provider_history": history,
+        "dim_provider": T.as_of(history, 2023),
+        "national": T.national_totals(make_raw(GEO_ROWS, "geography_service")),
+        "dim_hcpcs": T.build_dim_hcpcs(silver),
         "dim_geography": T.build_dim_geography(silver),
     }
     return {k: v.cache() for k, v in built.items()}

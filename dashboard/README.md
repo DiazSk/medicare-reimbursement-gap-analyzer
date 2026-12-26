@@ -22,22 +22,17 @@ A reactive Python dashboard over the Gold layer, for exploring the data interact
 Requires a populated Gold layer. From the repo root:
 
 ```bash
-./pipeline/download.sh          # 3.06 GB public CMS source
-python pipeline/run_local.py    # build Bronze → Silver → Gold, ~4 min
+python pipeline/ingest.py 2024              # download and verify one year, 3 GB
+python pipeline/run_local.py --year 2024    # Bronze → Silver → Gold, about 5 min
+marimo edit dashboard/medicare_analytics_dashboard.py
 ```
 
-Then:
-
-```bash
-LAKEHOUSE_LOCAL_ROOT="$PWD/data" marimo edit dashboard/medicare_analytics_dashboard.py
-# or headless:
-LAKEHOUSE_LOCAL_ROOT="$PWD/data" marimo run dashboard/medicare_analytics_dashboard.py --port 8501
-```
+It shows the latest loaded year.
 
 ## Data flow
 
 ```
-data/gold/  (or abfss://gold@… when LAKEHOUSE_LOCAL_ROOT is unset)
+data/v2/gold/
      │
      │  deltalake.DeltaTable(path)  — no Spark, no SQL warehouse
      ▼
@@ -75,22 +70,11 @@ Note these are **not** the same tokens as the published dashboard, which uses a 
 CVD-validated palette with a dark mode. The two surfaces are intentionally allowed to
 diverge; `docs/index.html` is the one tuned for accessibility.
 
-## A caveat on framing
-
-The chart *framing* in this marimo app predates the analysis, and unlike
-`docs/index.html` it has not been brought in line. Two of the five original
-hypotheses were refuted once the real numbers came in; the published dashboard
-reports them as refuted, with minimum-cohort thresholds and the professional-fee-only
-caveat. This app still presents the original directional framing.
-
-**Treat `docs/index.html` as the correct interpretation.** See the findings table in the
-[root README](../README.md#what-the-data-actually-showed).
-
 ## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
-| "Awaiting Gold layer" banner | `LAKEHOUSE_LOCAL_ROOT` isn't set, or the Gold layer hasn't been built. Run `pipeline/run_local.py`. |
+| "Awaiting Gold layer" banner | No year has been loaded. Run `pipeline/ingest.py` and `pipeline/run_local.py`. |
 | `marimo: command not found` | `pip install -r ../requirements-local.txt` in your venv, plus `marimo`. |
 | `deltalake` import error | `pip install 'deltalake>=0.18,<1.0'`. Versions ≥1.0 changed the API this loader targets. |
 | Loaders silently return nothing | By design — `data_loader` degrades to empty frames so the UI doesn't crash. Set `DATA_LOADER_STRICT=1` to see the real error. |

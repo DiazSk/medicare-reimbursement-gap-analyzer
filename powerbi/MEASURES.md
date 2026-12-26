@@ -4,7 +4,7 @@ Create these in a dedicated `_Measures` table (**Home → Enter data**, one blan
 table named `_Measures`, delete its placeholder column) so they group together in
 the Fields pane instead of hiding inside the fact table.
 
-Values in the comments are the expected result against the 2023 data with no
+Values in the comments are the expected result against the 2024 data with no
 filters applied — use them to confirm the model is wired correctly. They match the
 published dashboard in `docs/`.
 
@@ -13,7 +13,7 @@ published dashboard in `docs/`.
 ```dax
 Medicare Paid =
 SUM ( fact_provider_service[Tot_Mdcr_Pymt_Amt] )
--- unfiltered: $93.72B
+-- unfiltered: $97.29B
 
 Submitted Charges =
 SUM ( fact_provider_service[Tot_Sbmtd_Chrg] )
@@ -34,11 +34,11 @@ SUM ( fact_provider_service[Tot_Benes] )
 
 Providers =
 DISTINCTCOUNT ( fact_provider_service[npi] )
--- unfiltered: 1,175,213
+-- unfiltered: 1,207,401
 
 Procedure Codes =
 DISTINCTCOUNT ( fact_provider_service[hcpcs_cd] )
--- unfiltered: 6,405
+-- unfiltered: 6,471
 ```
 
 ## Ratios
@@ -61,44 +61,35 @@ Geographic Premium =
 
 Geographic Premium % =
 DIVIDE ( [Geographic Premium], [Standardized Paid] )
-
-Patient Exposure per Beneficiary =
-DIVIDE ( [Submitted Charges] - [Medicare Paid], [Beneficiary Proxy] )
 ```
 
 ## Participation (Hero 02)
 
-> **Under correction (December 2026).** CMS sets the participation flag per provider,
-> procedure and setting, so `dim_provider[is_participating]` holds an arbitrary value for the
-> 522 providers with both. The provider counts below are kept to match the current Gold tables,
-> not as a finding. "Exposure" is billed charge minus payment, which is a list-price gap and
-> not a patient's bill.
+CMS sets the participation flag per provider, procedure and setting. A provider can have both
+kinds of record, so there is no measure of "non-participating providers" here. The mart compares
+the share of the allowed amount Medicare left unpaid, on services that have both kinds of record.
 
 ```dax
-Non-Participating Providers =
-CALCULATE ( [Providers], dim_provider[is_participating] = FALSE )
--- unfiltered: 1,130
+Unpaid Share, Non-Participating =
+DIVIDE (
+    SUM ( gold_hero_non_par_premium[unpaid_nonpar] ),
+    SUM ( gold_hero_non_par_premium[matched_allowed] )
+)
+-- unfiltered: 27.7%
 
-Non-Participating Share =
-DIVIDE ( [Non-Participating Providers], [Providers] )
--- unfiltered: 0.096% in the current tables; do not quote (see the note above)
+Unpaid Share, Participating =
+DIVIDE (
+    SUM ( gold_hero_non_par_premium[unpaid_expected] ),
+    SUM ( gold_hero_non_par_premium[matched_allowed] )
+)
+-- unfiltered: 27.2%
 
-Exposure — Participating =
-CALCULATE ( [Patient Exposure per Beneficiary], dim_provider[is_participating] = TRUE )
-
-Exposure — Non-Participating =
-CALCULATE ( [Patient Exposure per Beneficiary], dim_provider[is_participating] = FALSE )
-
-Non-Par Premium % =
-VAR Par    = [Exposure — Participating]
-VAR NonPar = [Exposure — Non-Participating]
-RETURN DIVIDE ( NonPar - Par, Par )
-
-Non-Par Premium % (reliable only) =
--- Guards the denominator trap. Specialties with a handful of non-participating
--- providers produce meaningless ratios: Orthopedic Surgery shows +2,223% off
--- 11 providers measured against 20,699. Blank them rather than chart them.
-IF ( [Non-Participating Providers] >= 30, [Non-Par Premium %] )
+Unpaid Share Gap (reliable only) =
+-- With a handful of providers one unusual biller moves the share by several points.
+IF (
+    SUM ( gold_hero_non_par_premium[n_providers_nonpar] ) >= 30,
+    [Unpaid Share, Non-Participating] - [Unpaid Share, Participating]
+)
 ```
 
 ## Drug concentration (Hero 03)
@@ -112,7 +103,7 @@ DIVIDE ( [Drug Paid], [Medicare Paid] )
 
 Drug-Billing Providers =
 CALCULATE ( [Providers], dim_hcpcs[is_drug] = TRUE )
--- unfiltered: 221,364
+-- unfiltered: 215,904
 
 Drug-Dependent Providers =
 -- Providers whose drug payments exceed 60% of their total. The mart already
@@ -121,7 +112,7 @@ CALCULATE (
     DISTINCTCOUNT ( gold_hero_jcode_concentration[npi] ),
     gold_hero_jcode_concentration[is_drug_dependent] = TRUE
 )
--- unfiltered: 42,264
+-- unfiltered: 50,564
 
 Top 1% Share of Drug Spend =
 -- Reads the Lorenz curve the Gold mart already computed: find the cumulative drug
@@ -132,7 +123,7 @@ VAR AtP99 =
         gold_hero_jcode_concentration[cum_share_providers] <= 0.99
     )
 RETURN 1 - AtP99
--- unfiltered: 48.9%
+-- unfiltered: 49.3%
 ```
 
 ## Credentials markup (Hero 04)
@@ -161,35 +152,35 @@ Markup Spread (PA − Physician) =
 
 Filter these visuals to `gold_hero_credentials_markup[is_shared_e_and_m] = TRUE`
 for the six codes all tiers bill. Across those codes the averages run
-PA 2.72x, NP 2.69x, MD 2.23x, Specialist 1.79x.
+2.34x for physicians, 2.79x for nurse practitioners, 2.85x for PAs, 1.88x for specialists.
 
 ## Site of service (Hero 05)
 
 ```dax
 Facility Premium =
 SUM ( gold_hero_site_neutral[site_neutral_savings] )
--- unfiltered: -$2.90B. NEGATIVE, and that is correct -- see the caveat below.
+-- unfiltered: −$4.42B. NEGATIVE, and that is correct -- see the caveat below.
 
 Facility Premium (positive tail) =
 CALCULATE (
     SUM ( gold_hero_site_neutral[site_neutral_savings] ),
     gold_hero_site_neutral[site_neutral_savings] > 0
 )
--- $2.65B
+-- $1.02B
 
 Facility Premium (negative tail) =
 CALCULATE (
     SUM ( gold_hero_site_neutral[site_neutral_savings] ),
     gold_hero_site_neutral[site_neutral_savings] < 0
 )
--- -$5.55B
+-- −$5.45B
 
 Codes Paying More in Facility =
 CALCULATE (
     COUNTROWS ( gold_hero_site_neutral ),
     gold_hero_site_neutral[site_ratio] > 1
 )
--- 137 of 972
+-- 159 of 989
 
 Median Facility-to-Office Ratio =
 MEDIAN ( gold_hero_site_neutral[site_ratio] )
@@ -199,9 +190,10 @@ MEDIAN ( gold_hero_site_neutral[site_ratio] )
 **Do not label `Facility Premium` as "savings."** This dataset contains only the
 physician's professional fee. When a procedure is performed in a facility, Medicare's
 fee schedule moves the practice-expense component out of the physician's payment and
-pays the hospital separately under OPPS — a different dataset entirely. 830 of 972
+pays the hospital separately under OPPS — a different dataset entirely. 820 of 989
 codes therefore pay the physician *less* in a facility. The measure shows where
-payment **moved**, not money saved. A real site-neutral estimate requires joining
+payment **moved**, not money saved. Two cataract codes are excluded because optometrists
+bill the aftercare by the day, so a "service" is not the same thing in both settings. A real site-neutral estimate requires joining
 OPPS data.
 
 ## Formatting

@@ -14,23 +14,23 @@ design work: the model is specified in [MODEL.md](MODEL.md) and every measure in
 On the machine with the data:
 
 ```bash
-python pipeline/run_local.py          # if data/gold/ isn't populated
+python pipeline/ingest.py 2024 && python pipeline/run_local.py --year 2024   # if no year is loaded
 python pipeline/export_powerbi.py     # writes powerbi/data/*.parquet
 ```
 
-`powerbi/data/` is gitignored (~1.5 GB), so copy it to the Windows machine or run
+`powerbi/data/` is gitignored, so copy it to the Windows machine or run
 both commands there. The pipeline needs Java 11 and Python 3.11 — see the repo README.
 
 ## Steps
 
 1. **Turn off auto date/time first.** File → Options and settings → Options →
-   Data Load → uncheck *Auto date/time for new files*. This dataset is a single
-   annual snapshot; leaving it on generates a hidden date table per date-ish column.
+   Data Load → uncheck *Auto date/time for new files*. The data has years but no
+   dates; leaving it on generates a hidden date table per date-ish column.
 
-2. **Import the eight small tables.** Get Data → Parquet → point at
+2. **Import every table except the fact.** Get Data → Parquet → point at
    `powerbi/data/<name>.parquet`, once per table. Skip
    `fact_provider_service.parquet` on this pass — every hero visual works without
-   it, and at 1.47 GB it turns a two-minute import into a long one. Add it later
+   it, and at close to 10 million rows it turns a two-minute import into a long one. Add it later
    if you want free-form drill-down.
 
 3. **Set data types and formats** per the Column configuration table in
@@ -42,8 +42,8 @@ both commands there. The pipeline needs Java 11 and Python 3.11 — see the repo
    filtering is the wrong choice here despite what the original README said.
 
 5. **Add the `_Measures` table** and paste in the measures from
-   [MEASURES.md](MEASURES.md). Check `Medicare Paid` reads **$93.72B** and
-   `Providers` reads **1,175,213** with no filters. If either is off, a
+   [MEASURES.md](MEASURES.md). Check `Medicare Paid` reads **$97.29B** and
+   `Providers` reads **1,207,401** with no filters. If either is off, a
    relationship or a data type is wrong — fix it before going further.
 
 6. **Build the pages** below.
@@ -55,7 +55,7 @@ both commands there. The pipeline needs Java 11 and Python 3.11 — see the repo
 
 ## Page layout
 
-Six pages, each following the same structure: a KPI row across the top, the
+Seven pages, each following the same structure: a KPI row across the top, the
 primary visual dominant on the left, supporting detail right, caveat text at the
 bottom. Slicers go in a left rail, synced across pages with View → Sync slicers.
 
@@ -78,20 +78,20 @@ bottom. Slicers go in a left rail, synced across pages with View → Sync slicer
 ### Page 3 — Participation
 - **KPI cards:** none. The participation flag is per service, so there is no provider count to show
   (see the note in [`MEASURES.md`](MEASURES.md))
-- **Bar:** `Non-Par Premium % (reliable only)` by `gold_hero_non_par_premium[specialty]`
-  — use the guarded measure, or the chart is dominated by 11-provider artifacts
-- **Clustered bar:** `n_providers_Y` vs `n_providers_N` by specialty, **log scale**
+- **Bar:** `Unpaid Share Gap (reliable only)` by `gold_hero_non_par_premium[specialty]`
+  — use the guarded measure, or a few providers dominate the chart
+- **Clustered bar:** `n_providers_par` vs `n_providers_nonpar` by specialty, **log scale**
   (Format → Y axis → Scale type → Log). The cohorts differ by three orders of
-  magnitude, which is why the ratios are fragile.
-- **Text box:** the caveat — this is a list-price gap, not a patient's bill. On matched
-  services the share Medicare leaves unpaid is the same in both groups (27.4% vs 27.1%)
+  magnitude.
+- **Text box:** the caveat — the unpaid part is the deductible, coinsurance and anything another
+  insurer owes, and the file does not show who paid it
 
 ### Page 4 — Drug concentration
 - **KPI cards:** `Drug Paid`, `Drug Share of Payments`, `Drug-Dependent Providers`,
   `Top 1% Share of Drug Spend`
 - **Line:** Lorenz curve — X `gold_hero_jcode_concentration[cum_share_providers]`,
   Y `cum_share_drug`. Set X to *Continuous*, not Categorical, or Power BI plots
-  221,364 discrete categories and hangs. Add a constant line from (0,0) to (1,1)
+  215,904 discrete categories and hangs. Add a constant line from (0,0) to (1,1)
   via the Analytics pane for the equality reference.
 - **Bar:** top 25 drug codes by `national_mdcr_pymt` from `dim_hcpcs`
 - **Table:** top providers by `drug_mdcr_pymt` with `drug_share`
@@ -103,11 +103,11 @@ bottom. Slicers go in a left rail, synced across pages with View → Sync slicer
   `is_shared_e_and_m = TRUE`
 - **Table:** the same six codes with `hcpcs_desc` and all four tier markups —
   keep this, the exact numbers are the point
-- **Text box:** credentials are parsed from a free-text CMS field, so tier
-  assignment is approximate
+- **Text box:** NPs, PAs and nurse anesthetists come from the CMS specialty, physicians from a
+  free-text credential; providers matching neither are left out
 
 ### Page 6 — Site of service
-- **KPI cards:** `Facility Premium`, `Codes Paying More in Facility` (137 of 972),
+- **KPI cards:** `Facility Premium`, `Codes Paying More in Facility` (159 of 989),
   `Median Facility-to-Office Ratio` (0.59x)
 - **Scatter:** X `O_pymt`, Y `F_pymt`, size `F_svcs`, details `hcpcs_cd`. Add a
   y = x reference line (Analytics → Trend line won't do it; use a calculated
@@ -115,6 +115,11 @@ bottom. Slicers go in a left rail, synced across pages with View → Sync slicer
 - **Bar:** `site_neutral_savings` by `hcpcs_cd`, both tails, diverging colour
 - **Text box:** the professional-fee-only caveat from MEASURES.md. This one is not
   optional — labelling the negative total as "savings" would be wrong.
+
+### Page 7 — Trend
+- **Lines:** `np_visit_share` and `pa_visit_share`; `drug_gini`; `coverage_pymt` and
+  `coverage_drug_pymt`, all by `gold_trend_yearly[source_year]`, with the Y axis starting at 0
+- **Text box:** 2020 includes COVID-19, so the first step up is partly recovery
 
 ## Theme
 
@@ -152,10 +157,10 @@ the order. Slots 1–4 are what the shared-E&M chart uses.
 
 ## Checks before you call it done
 
-- `Medicare Paid` = **$93.72B**, `Providers` = **1,175,213**, `Procedure Codes` = **6,405**
-- `Non-Participating Share` = **0.096%** (checks the import only; not a finding)
-- `Top 1% Share of Drug Spend` = **48.9%**
-- `Codes Paying More in Facility` = **137**
+- `Medicare Paid` = **$97.29B**, `Providers` = **1,207,401**, `Procedure Codes` = **6,471**
+- `Unpaid Share, Non-Participating` = **27.7%**
+- `Top 1% Share of Drug Spend` = **49.3%**
+- `Codes Paying More in Facility` = **159**
 - Every page's numbers match `docs/data.json` and the live dashboard
 - No visual shows a summed NPI or HCPCS code
 - The site-of-service page carries its caveat text

@@ -13,17 +13,11 @@
 # ///
 """Medicare Reimbursement Gap Analyzer — analytics dashboard.
 
-Reads the real Gold Delta tables from ADLS Gen2 via the ``deltalake`` library.
-No Databricks SQL warehouse required (saves DBUs vs. that connector path).
+Reads the Gold Delta tables for the latest loaded year with the ``deltalake`` library, from
+``data/v2`` by default. Set LAKEHOUSE_LOCAL_ROOT to read another folder.
 
-Prereqs:
-1. Populate the Gold layer by running the PySpark notebooks in ``notebooks/``.
-2. Set ``AZURE_CLIENT_SECRET`` (and the other four AZURE_* vars) in ``.env``
-   at the repo root.
-
-Launch (from repo root):
+Launch (from the repo root, after pipeline/run_local.py has loaded a year):
     marimo edit dashboard/medicare_analytics_dashboard.py
-    marimo run  dashboard/medicare_analytics_dashboard.py --port 8501
 """
 
 import marimo
@@ -52,14 +46,14 @@ def _():
 
 
 @app.cell
-def _(mo):
-    mo.md("""
+def _(dim_provider, mo):
+    _year = "" if dim_provider.empty else int(dim_provider["source_year"].iloc[0])
+    mo.md(f"""
     # 🏥 Medicare Reimbursement Gap Analyzer
-    ### Real CMS 2023 data · interim marimo dashboard
+    ### CMS provider data, {_year}
 
-    Live read from Gold Delta tables on ADLS Gen2 — no Databricks SQL
-    endpoint required. **Power BI is the long-term primary**; this dashboard
-    is the secondary/interim service while that build is in flight.
+    Reads the Gold Delta tables directly, with no SQL endpoint. The published dashboard in
+    `docs/` shows the same numbers and needs no pipeline run.
     """)
     return
 
@@ -68,7 +62,7 @@ def _(mo):
 def _(data_loader):
     # Load all Gold tables. Each loader returns an empty DataFrame on failure
     # (missing creds, table not yet written) — we render a banner if so.
-    dim_provider           = data_loader.load_dim_provider()
+    dim_provider           = data_loader.load_provider_year()
     dim_hcpcs              = data_loader.load_dim_hcpcs()
     dim_geography          = data_loader.load_dim_geography()
     geo_arbitrage          = data_loader.load_hero_geo_arbitrage()
@@ -102,15 +96,15 @@ def _(gold_is_empty, mo):
             > ## ⚠️  Awaiting Gold layer
             >
             > None of the Gold tables loaded. Most likely one of:
-            > 1. `LAKEHOUSE_LOCAL_ROOT` isn't set, so the loader is still looking at ADLS.
-            > 2. The Gold layer hasn't been built yet.
+            > 1. No year has been loaded yet.
+            > 2. `LAKEHOUSE_LOCAL_ROOT` points at a folder without a Gold layer.
             >
             > To build it from the public CMS source — no Azure account needed:
             >
             > ```
-            > ./pipeline/download.sh
-            > python pipeline/run_local.py
-            > LAKEHOUSE_LOCAL_ROOT="$PWD/data" marimo edit dashboard/medicare_analytics_dashboard.py
+            > python pipeline/ingest.py 2024
+            > python pipeline/run_local.py --year 2024
+            > marimo edit dashboard/medicare_analytics_dashboard.py
             > ```
             >
             > The published static dashboard in `docs/` carries the same numbers
@@ -234,7 +228,7 @@ def _(geo_arbitrage, mo, pd, px, theme):
             labels={"geo_premium_per_bene": "$ / beneficiary", "state_abrvtn": "State"},
         )
         fig2.update_layout(yaxis={"categoryorder": "total ascending"})
-        theme.apply_theme(fig2, title="Top 10 net receivers vs bottom 10 net senders")
+        theme.apply_theme(fig2, title="Ten highest and ten lowest states, per beneficiary-proxy")
         view2 = mo.ui.plotly(fig2)
     view2
     return
@@ -244,7 +238,7 @@ def _(geo_arbitrage, mo, pd, px, theme):
 def _(mo):
     mo.md("""
     ---
-    ## 📋 Hero #2 — Billed-minus-paid gap by participation
+    ## 📋 Hero #2 — Unpaid share by participation, on matched services
     """)
     return
 
@@ -254,21 +248,15 @@ def _(go, mo, non_par_premium, theme):
     if non_par_premium.empty:
         view3 = mo.md("_Awaiting `gold_hero_non_par_premium` …_")
     else:
-        top12 = non_par_premium.dropna(subset=["non_par_premium_pct"]).nlargest(12, "non_par_premium_pct")
+        enough = non_par_premium[non_par_premium["n_providers_nonpar"] >= 30].sort_values("specialty")
         fig3 = go.Figure()
-        for _, row in top12.iterrows():
-            fig3.add_trace(go.Scatter(
-                x=["Participating (Y)", "Non-Par (N)"],
-                y=[row["exposure_par_Y"], row["exposure_par_N"]],
-                mode="lines+markers+text",
-                name=row["specialty"],
-                text=[None, row["specialty"]],
-                textposition="middle right",
-                line=dict(width=2),
-                marker=dict(size=8),
-            ))
-        fig3.update_layout(showlegend=False, yaxis_title="Billed minus paid ($/bene-proxy)")
-        theme.apply_theme(fig3, title="List-price gap, not a patient bill: participating vs non-participating records (top 12)")
+        for column, label in [("unpaid_share_par", "Participating"),
+                              ("unpaid_share_nonpar", "Non-participating")]:
+            fig3.add_trace(go.Bar(name=label, x=enough["specialty"],
+                                  y=enough[column].astype(float)))
+        fig3.update_layout(barmode="group", yaxis_title="Allowed amount Medicare did not pay",
+                           yaxis_tickformat=".0%")
+        theme.apply_theme(fig3, title="Same services on both sides · specialties with 30+ providers")
         view3 = mo.ui.plotly(fig3)
     view3
     return
@@ -278,7 +266,7 @@ def _(go, mo, non_par_premium, theme):
 def _(mo):
     mo.md("""
     ---
-    ## 💊 Hero #3 — J-Code Concentration
+    ## 💊 Hero #3 — Drug-Payment Concentration
     """)
     return
 
@@ -333,7 +321,7 @@ def _(dim_hcpcs, mo, px, theme):
                 color_continuous_scale=theme.SEQUENTIAL_SCALE,
                 hover_data={"hcpcs_desc": True},
             )
-            theme.apply_theme(fig5, title="Top 25 J-codes by national Medicare spend")
+            theme.apply_theme(fig5, title="Top 25 drug codes by Medicare payment")
             view5 = mo.ui.plotly(fig5)
     view5
     return
@@ -357,12 +345,13 @@ def _(credentials_markup, mo, pd, px, theme):
         if em.empty:
             em = credentials_markup.head(6)  # fallback if flag column absent
 
-        tiers = ["Physician (MD/DO)", "Nurse Practitioner", "Physician Assistant", "Specialist"]
+        tiers = {"Physician (MD/DO)": "Physician_MD_DO", "Nurse Practitioner": "Nurse_Practitioner",
+                 "Physician Assistant": "Physician_Assistant", "Specialist": "Specialist"}
         rows = []
         for _, r in em.iterrows():
-            for t in tiers:
-                markup_col = f"{t}_markup"
-                svcs_col   = f"{t}_svcs"
+            for t, prefix in tiers.items():
+                markup_col = f"{prefix}_markup"
+                svcs_col   = f"{prefix}_svcs"
                 if markup_col in r and pd.notna(r[markup_col]):
                     rows.append({
                         "hcpcs_cd": r["hcpcs_cd"],
@@ -382,7 +371,7 @@ def _(credentials_markup, mo, pd, px, theme):
                 labels={"markup_ratio": "Markup ratio (Sbmtd ÷ Allowed)", "hcpcs_cd": "HCPCS code"},
                 hover_data={"hcpcs_desc": True, "services": ":,.0f"},
             )
-            theme.apply_theme(fig6, title="Same code, same Medicare payment — wildly different chargemaster")
+            theme.apply_theme(fig6, title="Submitted charge over allowed amount, by credential")
             view6 = mo.ui.plotly(fig6)
     view6
     return
@@ -392,7 +381,7 @@ def _(credentials_markup, mo, pd, px, theme):
 def _(mo):
     mo.md("""
     ---
-    ## 🏥 Hero #5 — Site-Neutral Simulation
+    ## 🏥 Hero #5 — Site of Service
     """)
     return
 
@@ -414,7 +403,7 @@ def _(go, mo, site_neutral, theme):
                     size=(sn["F_svcs"] / sn["F_svcs"].max() * 60 + 12),
                     color=sn["site_ratio"],
                     colorscale=[[0, theme.COLORS["primary"]], [1, theme.COLORS["anomaly"]]],
-                    cmin=1.0, cmax=float(sn["site_ratio"].max()),
+                    cmin=0.0, cmax=2.0,
                     colorbar=dict(title="F / O ratio"),
                     line=dict(color=theme.COLORS["surface"], width=1),
                 ),
@@ -439,12 +428,12 @@ def _(go, mo, site_neutral, theme):
             )
             theme.apply_theme(fig7, title="Same HCPCS, two settings — Facility (F) vs Office (O)")
 
-            savings = float(sn["site_neutral_savings"].clip(lower=0).sum())
+            net = float(sn["site_neutral_savings"].astype(float).sum())
             view7 = mo.vstack([
                 mo.ui.plotly(fig7),
                 mo.md(
-                    f"### 💡 Simulated **site-neutral savings**: "
-                    f"**${savings/1e9:,.2f}B** if F-billed services paid at O rates."
+                    f"Net difference on the physician's fee: **${net/1e9:,.2f}B**. This is where "
+                    "payment moved, not money saved: the hospital's own fee is in another dataset."
                 ),
             ])
     view7
@@ -472,7 +461,7 @@ def _(dim_provider, duckdb, jcode_concentration, mo, ruca_filter, specialty_filt
                 p.specialty,
                 p.state_abrvtn,
                 p.ruca_bucket,
-                p.is_participating,
+                p.participation_status,
                 p.provider_tier,
                 p.total_mdcr_pymt,
                 p.total_services,
@@ -501,10 +490,9 @@ def _(mo):
     ---
     ## 📚 Methodology
 
-    - **Dataset:** CMS *Medicare Physician & Other Practitioners by Provider and Service*, 2023 release (~9.66M rows, 28 columns).
-    - **Architecture:** Bronze (raw JSON) → Silver (typed Delta, DECIMAL-precision) → Gold (3 dims + narrow fact + 5 hero marts), all in PySpark on Azure Databricks → ADLS Gen2.
-    - **This dashboard:** reads Gold Delta tables directly via the `deltalake` Python library — no Databricks SQL endpoint required.
-    - **Primary BI:** Power BI (in development). This marimo app is the interim secondary service.
+    - **Dataset:** CMS *Medicare Physician & Other Practitioners by Provider and Service*.
+    - **Architecture:** Bronze (raw text) → Silver (typed) → Gold (dimensions, fact, marts) in PySpark on Delta Lake.
+    - **Caveats:** beneficiary counts are summed across services, so they count some patients twice. CMS hides rows with fewer than 11 patients.
 
     🔗 GitHub: see project README · Built with marimo + deltalake + Plotly
     """)

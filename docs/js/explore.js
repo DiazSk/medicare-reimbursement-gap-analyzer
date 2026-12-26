@@ -349,8 +349,8 @@ ORDER BY geo_premium DESC`,
     },
   ];
 
-  // Fix round 1 (Task 10 review F1/F2): isReadOnly and wrapForCap each did
-  // their own ad-hoc trimming and disagreed with each other -- isReadOnly
+  // isReadOnly and wrapForCap once each did their own ad-hoc trimming and
+  // disagreed with each other -- isReadOnly
   // false-rejected a semicolon that was really inside a string literal
   // (SELECT ';' AS x), and wrapForCap left a trailing comment in place before
   // stripping the semicolon, so a comment at the very end of the query ate

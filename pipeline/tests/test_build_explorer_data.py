@@ -1,8 +1,8 @@
 """Unit tests for the explorer Parquet builder.
 
 These run on small synthetic pyarrow tables, not the real 9.66M-row Gold layer,
-so they are fast and need no pipeline run. Parity against the real data is a
-separate verification step in Task 3.
+so they are fast and need no pipeline run. verify_explorer_parity.py checks
+parity against the real data.
 """
 
 import os

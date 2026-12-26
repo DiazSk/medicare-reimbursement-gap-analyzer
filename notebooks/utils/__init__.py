@@ -133,6 +133,8 @@ def _configure_spark_submit_args() -> None:
         f"--conf spark.sql.shuffle.partitions={SHUFFLE_PARTITIONS}",
         "--conf spark.driver.maxResultSize=2g",
         "--conf spark.sql.parquet.compression.codec=zstd",
+        # On Databricks this is already on: a bad cast fails instead of becoming NULL.
+        "--conf spark.sql.ansi.enabled=true",
         f"--conf spark.local.dir={spark_tmp}",
         "pyspark-shell",  # required sentinel: pyspark appends this arg list to spark-submit
     ]

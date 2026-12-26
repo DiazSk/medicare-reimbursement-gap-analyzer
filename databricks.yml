@@ -1,0 +1,121 @@
+# The pipeline as a scheduled Databricks job, on serverless compute.
+#
+#   databricks bundle deploy -t prod
+#   databricks bundle run medicare_lakehouse -t prod
+#
+# Sign in first with `databricks auth login`. Nothing here names a workspace or a user.
+
+bundle:
+  name: medicare-lakehouse
+
+variables:
+  schema:
+    description: Unity Catalog schema, inside the `workspace` catalog
+
+sync:
+  paths: [notebooks, pipeline]
+  exclude: ["**/tests/**", "pipeline/RUN_LOG.md"]
+
+resources:
+  schemas:
+    lakehouse:
+      catalog_name: workspace
+      name: ${var.schema}
+      comment: Medicare provider-service lakehouse, built from public CMS files
+
+  volumes:
+    landing:
+      catalog_name: workspace
+      schema_name: ${resources.schemas.lakehouse.name}
+      name: landing
+      comment: CMS files exactly as downloaded
+
+  jobs:
+    medicare_lakehouse:
+      name: medicare_lakehouse_${bundle.target}
+      description: Loads one year of CMS data. Stops after the first task when CMS has nothing new.
+      performance_target: STANDARD      # starts slower, costs less
+      max_concurrent_runs: 1            # two runs would replace the same partitions
+      schedule:
+        quartz_cron_expression: "0 0 6 3 * ?"     # 06:00 on the 3rd of each month
+        timezone_id: UTC
+      email_notifications:
+        on_failure: ["${workspace.current_user.userName}"]
+      parameters:
+        - name: schema
+          default: workspace.${resources.schemas.lakehouse.name}
+        - name: source
+          default: cms
+        - name: year
+          default: latest
+      tasks:
+        - task_key: download
+          max_retries: 1
+          notebook_task:
+            notebook_path: notebooks/cms_to_landing.ipynb
+            base_parameters:
+              source_year: "{{job.parameters.year}}"
+        - task_key: anything_new
+          depends_on:
+            - task_key: download
+          condition_task:
+            op: EQUAL_TO
+            left: "{{tasks.download.values.needed}}"
+            right: "true"
+        # The checks come before the marts, so a failed check leaves the marts as they were.
+        - task_key: bronze
+          depends_on:
+            - task_key: anything_new
+              outcome: "true"
+          max_retries: 1
+          notebook_task:
+            notebook_path: notebooks/00_landing_to_bronze.ipynb
+            base_parameters: &year
+              source_year: "{{tasks.download.values.source_year}}"
+        - task_key: silver
+          depends_on:
+            - task_key: bronze
+          max_retries: 1
+          notebook_task:
+            notebook_path: notebooks/01_bronze_to_silver.ipynb
+            base_parameters: *year
+        - task_key: dimensions
+          depends_on:
+            - task_key: silver
+          max_retries: 1
+          notebook_task:
+            notebook_path: notebooks/02_silver_to_gold_dims.ipynb
+            base_parameters: *year
+        - task_key: fact
+          depends_on:
+            - task_key: dimensions
+          max_retries: 1
+          notebook_task:
+            notebook_path: notebooks/03_silver_to_gold_fact.ipynb
+            base_parameters: *year
+        - task_key: checks
+          depends_on:
+            - task_key: fact
+          disable_auto_optimization: true     # serverless would retry a failed check for nothing
+          notebook_task:
+            notebook_path: notebooks/99_dq_checks.ipynb
+            base_parameters: *year
+        - task_key: marts
+          depends_on:
+            - task_key: checks
+          max_retries: 1
+          notebook_task:
+            notebook_path: notebooks/04_gold_hero_marts.ipynb
+            base_parameters: *year
+
+targets:
+  dev:
+    default: true
+    presets:
+      trigger_pause_status: PAUSED
+    variables:
+      schema: medicare_dev
+
+  prod:
+    variables:
+      schema: medicare

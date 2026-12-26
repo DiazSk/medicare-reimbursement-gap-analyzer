@@ -3,6 +3,7 @@
 
     python pipeline/ingest.py 2024            # one year, both source files
     python pipeline/ingest.py 2020 2021 2022
+    python pipeline/ingest.py --news         # what CMS has that the dashboard was not built from
 
 CMS's catalog says which release is current. A file is accepted only when its header and row
 count (and size, where CMS states one) match what CMS reports. Its SHA-256 goes into
@@ -32,6 +33,7 @@ TITLES = {
     "geography_service": "Medicare Physician & Other Practitioners - by Geography and Service",
 }
 MIN_FREE_GB = 5
+PUBLISHED = REPO / "pipeline" / "releases.json"      # written by publish_dashboard.py
 
 
 def releases(catalog: dict) -> dict[tuple[str, int], dict]:
@@ -51,6 +53,24 @@ def releases(catalog: dict) -> dict[tuple[str, int], dict]:
             "modified": by_format["CSV"].get("modified"),
         }
     return found
+
+
+def latest_year(available) -> int:
+    """The newest year with every source file. CMS does not publish them all on one day."""
+    return max(year for _, year in available
+               if all((name, year) in available for name in TITLES))
+
+
+def news(available, published: dict[str, str]) -> list[str]:
+    """One line per release CMS lists that `published` does not hold. Years before the first
+    published one are left out: they were never meant to be loaded."""
+    first = min(int(key.split()[1]) for key in published)
+    lines = []
+    for (name, year), release in sorted(available.items()):
+        held = published.get(f"{name} {year}")
+        if year >= first and held != release["url"]:
+            lines.append(f"{name} {year}: {'republished' if held else 'new'}, {release['url']}")
+    return lines
 
 
 def open_url(request, attempts: int = 5):
@@ -123,9 +143,11 @@ def loaded_url(root: Path, dataset: str, year: int) -> str | None:
     return max(rows, key=lambda r: r["loaded_at"])["url"] if rows else None
 
 
-def fetch(root: Path, dataset: str, year: int, release: dict, header: list[str]) -> None:
+def fetch(root: Path, dataset: str, year: int, release: dict, header: list[str],
+          held: str | None = None) -> None:
+    """Download and verify one release, unless `held`, the URL already in Bronze, is this one."""
     label = f"{dataset} {year}"
-    if loaded_url(root, dataset, year) == release["url"]:
+    if held == release["url"]:
         print(f"{label}: this release is already in Bronze")
         return
     folder = root / "landing" / dataset / str(year)
@@ -160,6 +182,9 @@ def fetch(root: Path, dataset: str, year: int, release: dict, header: list[str])
 
 
 def main(argv: list[str]) -> int:
+    if argv == ["--news"]:
+        print("\n".join(news(releases(get_json(CATALOG)), json.loads(PUBLISHED.read_text()))))
+        return 0
     if not argv or not all(a.isdigit() for a in argv):
         print(__doc__)
         return 2
@@ -172,7 +197,8 @@ def main(argv: list[str]) -> int:
         for dataset in TITLES:
             if (dataset, year) not in available:
                 raise SystemExit(f"FAIL: CMS lists no {dataset} release for {year}")
-            fetch(root, dataset, year, available[dataset, year], COLUMNS[dataset])
+            fetch(root, dataset, year, available[dataset, year], COLUMNS[dataset],
+                  held=loaded_url(root, dataset, year))
     return 0
 
 

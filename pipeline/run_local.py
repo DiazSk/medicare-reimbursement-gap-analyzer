@@ -2,7 +2,7 @@
 """Run the medallion notebooks locally, without Azure.
 
 Usage:
-    python pipeline/run_local.py --year 2024            # 00 -> 01 -> 02 -> 03 -> 04 -> 99
+    python pipeline/run_local.py --year 2024            # 00 -> 01 -> 02 -> 03 -> 99 -> 04
     python pipeline/run_local.py --year 2024 01 99      # just these, by numeric prefix
     python pipeline/run_local.py --year 2024 --drop-landing   # delete the CSV once in Bronze
 
@@ -13,7 +13,7 @@ Executes each notebook's code cells in a fresh namespace rather than going throu
 a Jupyter kernel. That avoids four new dependencies (nbclient, nbformat, ipykernel,
 jupyter_client) plus a kernelspec registration step -- notebooks 02/03/04/99 carry
 no `metadata.kernelspec` at all -- and it keeps every notebook in ONE JVM, so the
-Delta jars resolve once and notebook 04's cached fact table is still warm for 99.
+Delta jars resolve once.
 
 The trade-off is that cell outputs are not written back into the .ipynb files, so
 stdout is teed to pipeline/RUN_LOG.md as the run record instead.
@@ -31,7 +31,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 NOTEBOOKS = REPO / "notebooks"
-CHAIN = ["00", "01", "02", "03", "04", "99"]
+CHAIN = ["00", "01", "02", "03", "99", "04"]     # checks first: a failed one stops the marts
 LOG = Path(os.getenv("LAKEHOUSE_RUN_LOG", REPO / "pipeline" / "RUN_LOG.md"))
 
 

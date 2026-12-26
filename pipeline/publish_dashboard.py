@@ -137,6 +137,13 @@ def inject_into_index(payload: str) -> None:
           f"({INDEX.stat().st_size / 1024:.1f} KB total)")
 
 
+def write_releases(log: pd.DataFrame) -> None:
+    """Record which CMS releases this build used, for `ingest.py --news` to compare against."""
+    latest = log.sort_values("loaded_at").groupby(["dataset", "source_year"])["url"].last()
+    held = {f"{name} {year}": url for (name, year), url in latest.items()}
+    (REPO / "pipeline" / "releases.json").write_text(json.dumps(held, indent=2) + "\n")
+
+
 def main() -> int:
     print("Loading Gold tables:")
     geo = require(dl.load_hero_geo_arbitrage(), "gold_hero_geo_arbitrage",
@@ -158,6 +165,7 @@ def main() -> int:
     trend = require(dl.load_trend_yearly(), "gold_trend_yearly",
                     "source_year", "np_visit_share", "drug_gini", "coverage_pymt")
     log = require(dl.load_ingestion_log(), "ops/ingestion_log", "dataset", "file")
+    write_releases(log)
     year = dl.data_year()
     release = log[(log["dataset"] == "provider_service") & (log["source_year"] == year)] \
         .sort_values("loaded_at").iloc[-1]

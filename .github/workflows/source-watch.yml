@@ -1,0 +1,30 @@
+name: CMS release watch
+
+# The Databricks job loads a new release by itself. The dashboard is published by hand, so this
+# opens an issue when CMS has something the page was not built from.
+
+on:
+  schedule:
+    - cron: "0 12 3 * *"      # monthly, on the 3rd
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open an issue if CMS has something new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: CMS has published new Medicare data
+        shell: bash      # with pipefail, so a failed CMS lookup fails the job
+        run: |
+          python3 pipeline/ingest.py --news | tee news.txt
+          grep -q . news.txt || { echo "Nothing new."; exit 0; }
+          open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number -q length)
+          [ "$open" -gt 0 ] || gh issue create --title "$TITLE" --body-file news.txt

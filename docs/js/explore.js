@@ -335,7 +335,7 @@ LIMIT 20`,
        SUM(Tot_Mdcr_Pymt_Amt_sum) / SUM(Tot_Srvcs_sum) AS pymt_per_service,
        SUM(Tot_Srvcs_sum) AS services
 FROM cube_full
-WHERE hcpcs_cd = '66984'
+WHERE hcpcs_cd = '99214'
 GROUP BY 1`,
     },
     {

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/DiazSk/medicare-reimbursement-gap-analyzer/actions/workflows/ci.yml/badge.svg)](https://github.com/DiazSk/medicare-reimbursement-gap-analyzer/actions/workflows/ci.yml)
 
-**9.66 million CMS provider-service records → a Bronze/Silver/Gold lakehouse → a dashboard that runs SQL in your browser over tables built from all of them.**
+**Five years of CMS provider-service records, 48.5 million rows, loaded one year at a time into a Bronze/Silver/Gold lakehouse → a dashboard that runs SQL in your browser.**
 
 ### ⟶ **[Open the live dashboard](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/)** · **[Query the data yourself](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/explore.html)**
 
@@ -11,10 +11,11 @@
 
 |  |  |
 |---|---|
-| **Scale** | 9,660,252 provider-service records · 3.06 GB source · 9 Gold Delta tables |
-| **Runtime** | Full pipeline in **282 seconds** on a laptop, 57 of them checking the data |
+| **Scale** | 48,531,184 provider-service records, 2020–2024 · about 3 GB of source per year |
+| **Incremental** | Each year loads on its own; rerunning or replacing one leaves the others untouched · provider history as SCD type 2 |
+| **Runtime** | About **3 to 6 minutes** per year on a laptop, including the checks |
 | **Serving** | Static site, **no backend** — DuckDB compiled to WebAssembly queries pre-aggregated Parquet client-side |
-| **Rigor** | 23 data-quality checks, each proven able to fail · 10 parity assertions · 320 automated tests in CI |
+| **Rigor** | 25 data-quality checks, each proven able to fail · 13 parity assertions · 346 automated tests in CI |
 | **Honesty** | Published claims get audited, and [the corrections are public](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/#corrections) |
 
 ---
@@ -25,11 +26,19 @@ I wrote five hypotheses before writing any transformations. Two held up, one was
 
 | # | Hypothesis | Verdict |
 |---|---|---|
-| 1 | Geography moves what Medicare pays for the same services | ✅ From **6.0% below** the standardized amount in Arkansas to **19.8% above** it in Alaska, on a fixed 50-code basket |
-| 2 | Non-participating providers cost patients more | ⚪ **Not answerable here.** CMS sets the flag per service, not per provider, and omits anything billed above the allowed amount. On matched services the share Medicare leaves unpaid is the same: 27.4% vs 27.1% |
-| 3 | Drug payments concentrate in few billing providers | ✅ **Gini 0.906**; the top 1% hold 48.9%. Covers the published records, about 59% of national Part B drug payments |
-| 4 | Markup differs by provider credential | 🔄 **True, for the wrong reason.** NPs and PAs post higher ratios, but they charge about what physicians do ($240 and $256 vs $248). Medicare allows them about 17% less |
-| 5 | Facility billing costs Medicare more | ⚪ **Not answerable here.** 830 of 972 codes pay the *physician* less in a facility, but the hospital's separate fee is in a different dataset |
+| 1 | Geography moves what Medicare pays for the same services | ✅ From **5.2% below** the standardized amount in Arkansas to **18.4% above** it in Alaska, on a fixed 50-code basket |
+| 2 | Non-participating providers cost patients more | ⚪ **Not answerable here.** CMS sets the flag per service, not per provider, and omits anything billed above the allowed amount. On matched services Medicare leaves about the same share unpaid: 27.7% vs 27.2% |
+| 3 | Drug payments concentrate in few billing providers | ✅ **Gini 0.917**; the top 1% hold 49.3%. Covers the published records, about 56% of national Part B drug payments |
+| 4 | Markup differs by provider credential | 🔄 **True, for the wrong reason.** NPs and PAs post higher ratios, but they charge about what physicians do ($255 and $272 vs $264). Medicare allows them about 17% less |
+| 5 | Facility billing costs Medicare more | ⚪ **Not answerable here.** 820 of 989 codes pay the *physician* less in a facility, but the hospital's separate fee is in a different dataset |
+
+Figures are for 2024. Before loading the other years I [wrote down three more predictions](docs/HYPOTHESES.md) and what would prove them wrong:
+
+| | Prediction | Result |
+|---|---|---|
+| T1 | Nurse practitioners and PAs bill a larger share of office visits every year | ✅ 15.6% in 2020 to **21.1%** in 2024, rising every year |
+| T2 | Drug payment stays about as concentrated | ✅ Gini 0.914 to 0.917 |
+| T3 | These records cover a stable share of Medicare payment | ✅ Narrowly: 80.5% to 83.3%, a 2.8-point range against a limit of 3 |
 
 > An earlier version of this table called #2 and #5 "refuted" and read #4 backwards. An audit against the CMS data dictionary caught all three. What was wrong, and why, is in the [Corrections](https://diazsk.github.io/medicare-reimbursement-gap-analyzer/#corrections) section of the dashboard.
 
@@ -38,8 +47,10 @@ I wrote five hypotheses before writing any transformations. Two held up, one was
 ## What's technically interesting
 
 - **One variable switches cloud → laptop.** Every path resolves through one function, so `LAKEHOUSE_LOCAL_ROOT` redirects the whole pipeline — no fork. That mattered when the Azure subscription was retired mid-project.
-- **A database in the browser.** Gold compiles to tiered Parquet; DuckDB-WASM reads it by HTTP range request, so the 52 MB detail tier is *never downloaded*.
-- **Suppression can be measured.** CMS hides small provider-service rows. Comparing against its national file shows these records hold about 83% of Part B payments overall and 59% for drugs, so concentration findings carry that caveat.
+- **A year is the unit of work.** CMS republishes old years, so [`ingest.py`](pipeline/ingest.py) checks each file's size, header and row count against CMS and logs its hash. A load replaces exactly one year, and loading it twice changes nothing.
+- **Provider history without `MERGE`.** Years can arrive in any order, and an out-of-order merge corrupts history. `dim_provider` is rebuilt from the yearly table by comparing each provider's consecutive years, so 2022 loaded after 2024 gives the same answer. A missing year is treated as CMS hiding a small practice, not as the provider leaving. Of 1,528,463 providers, 205,853 changed specialty, credential, state or ZIP at least once.
+- **A database in the browser.** Gold compiles to tiered Parquet; DuckDB-WASM reads it by HTTP range request, so the 56 MB detail tier is *never downloaded*.
+- **Suppression can be measured.** CMS hides small provider-service rows. Comparing against its national file shows these records hold about 81% of Part B payments overall and 56% for drugs, so concentration findings carry that caveat.
 - **Aggregation destroys predicates.** A cube can't reproduce a row-level filter. One panel was **41% wrong and looked plausible** until a [parity gate](pipeline/verify_explorer_parity.py) caught it.
 - **A passing test can be a lie.** Two of my 13 quality assertions used `isin("F","O",None)` — a NULL inside `isin` makes the predicate NULL for every row, so they could never fail. Now every check in [`dq.py`](notebooks/utils/dq.py) has a test that corrupts good data and requires that check to notice.
 - **The notebooks hold no logic.** Every transformation is a plain function in [`transforms.py`](notebooks/utils/transforms.py), so Databricks, the laptop and CI run the same tested code.
@@ -47,20 +58,20 @@ I wrote five hypotheses before writing any transformations. Two held up, one was
 ---
 
 <details>
-<summary><b>Run it yourself</b> — four commands, no Azure account</summary>
+<summary><b>Run it yourself</b> — no Azure account</summary>
 
 ```bash
 uv venv --python 3.11 .venv-local && uv pip install --python .venv-local/bin/python -r requirements-local.txt
-./pipeline/download.sh                                # 3.06 GB from CMS, resumable
-.venv-local/bin/python pipeline/run_local.py          # full medallion chain, ~5 min
-.venv-local/bin/python -m pytest notebooks/tests -q   # the same transforms on a 10-row fixture
-python3 -m http.server -d docs 8000                   # http://localhost:8000
+.venv-local/bin/python pipeline/ingest.py 2024              # download and verify one year, 3 GB, resumable
+.venv-local/bin/python pipeline/run_local.py --year 2024    # Bronze → Silver → Gold → checks, about 5 min
+.venv-local/bin/python pipeline/publish_dashboard.py        # rebuild the page from the latest loaded year
+.venv-local/bin/python -m pytest notebooks/tests -q         # the same transforms on a small fixture
+python3 -m http.server -d docs 8000                         # http://localhost:8000
 ```
 
-Needs Python 3.11, Java 8/11/17, ~30 GB disk, 16 GB RAM. No Azure account, no credentials.
-`run_local.py` writes a transcript to [`pipeline/RUN_LOG.md`](pipeline/RUN_LOG.md) — row counts, per-notebook timings, every check. Output goes to `data/v2/`.
-
-The published page was built from the earlier Gold schema in `data/`. `publish_dashboard.py` and the marimo app still read that schema, and move to this one with the 2020–2024 load.
+Repeat the first two for 2020 to 2023, in any order; `--drop-landing` deletes the CSV once it is in Bronze.
+Needs Python 3.11, Java 8/11/17 and 16 GB RAM. One year takes about 6 GB of disk while loading and about 1.9 GB afterwards.
+Output goes to `data/v2/`, and `run_local.py` writes a transcript to [`pipeline/RUN_LOG.md`](pipeline/RUN_LOG.md).
 
 </details>
 
@@ -72,19 +83,20 @@ The published page was built from the earlier Gold schema in `data/`. `publish_d
 
 ![Medallion pipeline on two substrates: CMS 2023 provider-service data feeds either a local PySpark path or a retired Azure Data Factory and ADLS Gen2 path. Both converge on the same five medallion notebooks, which serve a published dashboard with in-browser SQL and a Power BI-ready star schema.](docs/diagrams/architecture.png)
 
-The dotted path is the original Azure execution; the solid path is how it runs today. The notebooks in the middle are byte-for-byte identical.
+The dotted path is the original Azure execution; the solid path is how it runs today. Both run the same notebooks; Azure last ran their single-year version.
 
-- **Bronze** — raw CSV, `string`-only (no `inferSchema` on 3 GB), append-only, never mutated.
+- **Bronze** — the CMS file as text columns, one partition per year, logged in `ops/ingestion_log` with its URL and SHA-256.
 - **Silver** — typed and cleansed, `DECIMAL(18,2)` money / `DECIMAL(12,6)` ratios, derived flags.
-- **Gold** — 3 dimensions + 1 narrow fact at 9.66M rows, plus 5 purpose-built marts (211–221,364 rows each).
+- **Gold** — dimensions, a fact table partitioned by year, five marts and a yearly trend.
 
 | Notebook | Output |
 |---|---|
+| `00_landing_to_bronze` | One verified CMS file into its year of Bronze |
 | `01_bronze_to_silver` | Typed Silver Delta table, 28 explicit casts |
-| `02_silver_to_gold_dims` | `dim_provider`, `dim_hcpcs`, `dim_geography` |
+| `02_silver_to_gold_dims` | `provider_year`, `dim_provider` (SCD type 2), `dim_hcpcs`, `dim_geography`, `ref_national_totals` |
 | `03_silver_to_gold_fact` | `fact_provider_service` — grain `NPI × HCPCS × place-of-service` |
-| `04_gold_hero_marts` | The 5 hero marts |
-| `99_dq_checks` | 23 checks: domains, unique keys, orphaned keys, and row and dollar reconciliation across layers. Results go to `ops/dq_results` |
+| `04_gold_hero_marts` | `ref_basket`, the 5 hero marts, `gold_trend_yearly` |
+| `99_dq_checks` | 25 checks: domains, unique keys, orphaned keys, unbroken provider history, and row and dollar reconciliation across layers and against CMS's national totals. Results go to `ops/dq_results` |
 | `100_register_tables` | Hive metastore registration (Databricks only) |
 
 **Key helpers.** `utils/paths.py` is the path chokepoint every path flows through. `utils/__init__.py` runs before any SparkSession and supplies the `dbutils` shim plus `PYSPARK_SUBMIT_ARGS` — in `local[*]` the driver *is* the executor, so the 9 GB heap must be set before the JVM starts.
@@ -94,32 +106,34 @@ The dotted path is the original Azure execution; the solid path is how it runs t
 </details>
 
 <details>
-<summary><b>The interactive layer</b> — querying a 9.66M-record dataset from a static page</summary>
+<summary><b>The interactive layer</b> — querying millions of records from a static page</summary>
 
-The narrative renders from an 88 KB payload and always works. A toggle swaps every panel's source to **live SQL**, run by DuckDB-WASM in the visitor's browser over tables aggregated from all 9,660,252 records (the largest are 863,230 and 1,396,961 rows). No backend: GitHub Pages serves Parquet, DuckDB reads it by HTTP range request.
+The narrative renders from a 90 KB payload and always works. A toggle swaps every panel's source to **live SQL**, run by DuckDB-WASM in the visitor's browser over tables aggregated from all 9,781,251 records for 2024 (the largest are 818,017 and 1,423,649 rows). No backend: GitHub Pages serves Parquet, DuckDB reads it by HTTP range request.
 
 | Tier | Files | Size | Loaded when |
 |---|---|---|---|
-| 1 | `cube_dims`, `cube_code`, `cube_code_h4`, `cohorts` | 3.7 MB | the toggle is switched on |
-| 2 | `providers_drug` | 5.6 MB | a panel needs provider grain |
-| 3 | `cube_full`, `providers` | 52 MB | registered as a **view** — range-scanned, never fully downloaded |
+| 1 | `cube_dims`, `cube_code`, `cube_code_h4`, `participation_cells`, `cohorts` | 3.1 MB | the toggle is switched on |
+| 2 | `providers_drug` | 5.9 MB | a panel needs provider grain |
+| 3 | `cube_full`, `providers` | 56 MB | registered as a **view** — range-scanned, never fully downloaded |
 
 **Why pre-aggregated cubes need help.** Aggregation makes the data small enough to ship, but it destroys row-grain predicates — a mart filtering `Tot_Srvcs >= 25` per record can't be reproduced from a cube that already summed those rows, because a `HAVING` on the sum is a different filter. Three panels needed something materialized at build time:
 
 - Hero 1 needs `in_top50_basket` as a cube dimension, not a query-time `IN` list.
 - Hero 4 needs a pre-filtered cube — its row-grain threshold has no post-aggregation equivalent.
-- Hero 2 needs additive product columns, because its figure is beneficiary-weighted while the cube's totals are service-weighted. A sum of products stays additive through any `GROUP BY`; a ratio does not.
+- Hero 2 compares only services that have both kinds of record, so it needs those matched cells, which no cube without the procedure code can recover.
 
-Each was found by measurement, not review. [`verify_explorer_parity.py`](pipeline/verify_explorer_parity.py) holds 10 assertions that the live queries reproduce published figures to the cent — including specific *cells*, not just totals, because an aggregate check once passed while all 36 of its constituent cells were wrong.
+Each was found by measurement, not review. [`verify_explorer_parity.py`](pipeline/verify_explorer_parity.py) holds 13 assertions that the live queries reproduce published figures to the cent — including specific *cells*, not just totals, because an aggregate check once passed while all 36 of its constituent cells were wrong.
 
 **A second page for open questions.** [`explore.html`](docs/explore.html) adds a pivot builder over any row/column/measure/filter combination, plus a `SELECT`-only SQL box capped at 5,000 rows. Filter state round-trips through the URL hash so a slice can be shared — the SQL text deliberately does not, since a URL is untrusted input.
 
-**Degradation is designed.** Over `file://`, with WebAssembly unavailable, or with the CDN blocked, the toggle explains itself and the page stays on the static payload with all 8 charts intact. First paint makes **zero external requests**.
+**Degradation is designed.** Over `file://`, with WebAssembly unavailable, or with the CDN blocked, the toggle explains itself and the page stays on the static payload with every chart intact. First paint makes **zero external requests**.
 
 </details>
 
 <details>
 <summary><b>Reproduction fidelity</b> — proving the local rebuild matches Azure</summary>
+
+Measured on the 2023 file when the pipeline first moved off Azure, with the 13 checks it had then.
 
 | | Azure Databricks | Local rebuild |
 |---|---|---|
@@ -146,14 +160,14 @@ az ad sp credential reset --id <your-sp-app-id>
 az keyvault secret set --vault-name kv-healthcare-plat-dev --name sp-databricks-client-secret --value '<rotated-secret>'
 ```
 
-Terraform provisions the resource group, ADLS Gen2 (HNS, TLS 1.2, LRS), Key Vault, role assignment, Data Factory and a Premium Databricks workspace. Upload `notebooks/`, attach a Photon cluster with **10-minute auto-terminate** (a standing FinOps invariant), and run `01 → 02 → 03 → 04 → 99 → 100`. Leave `LAKEHOUSE_LOCAL_ROOT` unset and the `abfss://` paths apply automatically.
+Terraform provisions the resource group, ADLS Gen2 (HNS, TLS 1.2, LRS), Key Vault, role assignment, Data Factory and a Premium Databricks workspace. Upload `notebooks/`, attach a Photon cluster with **10-minute auto-terminate** (a standing FinOps invariant), and run `00 → 01 → 02 → 03 → 04 → 99 → 100` with the `source_year` widget set. Leave `LAKEHOUSE_LOCAL_ROOT` unset and the `abfss://` paths apply automatically.
 
 **Authentication.** Databricks reads the SP client secret from a Key-Vault-backed scope, which authenticates to ADLS via OAuth 2.0 client credentials. Locally there is no authentication at all: `configure_adls_oauth()` returns early and the `dbutils.secrets` shim *raises* rather than returning a placeholder. No secret has ever been committed — verified across full history.
 
-**marimo reactive app.** Requires a completed local run; every figure cross-checks to the cent against the published dashboard.
+**marimo reactive app.** Reads the latest loaded year. Needs `pip install marimo plotly` on top of the pinned set.
 
 ```bash
-LAKEHOUSE_LOCAL_ROOT="$PWD/data" .venv-local/bin/marimo edit dashboard/medicare_analytics_dashboard.py
+marimo edit dashboard/medicare_analytics_dashboard.py
 ```
 
 **Power BI.** The star schema, full DAX measure set and a click-by-click build guide are in [`powerbi/`](powerbi/). Run `python pipeline/export_powerbi.py` to emit Gold as Parquet. **Power BI Desktop is Windows-only, so there is no `.pbix` here** — the model is fully specified and the build is mechanical, but it needs a Windows machine. The static dashboard is the primary serving layer.
@@ -165,16 +179,17 @@ LAKEHOUSE_LOCAL_ROOT="$PWD/data" .venv-local/bin/marimo edit dashboard/medicare_
 
 ```
 docs/                      # THE DELIVERABLE — GitHub Pages
-├── index.html             # Dashboard + inlined 88 KB payload
+├── index.html             # Dashboard + inlined 90 KB payload
 ├── explore.html           # Pivot builder + SQL box
 ├── js/                    # format · charts · panels · guardrails · engine · live · permalink
-└── data/*.parquet         # Tiered query surface, 61 MB
+└── data/*.parquet         # Tiered query surface, 65 MB
 
 pipeline/                  # Local reproduction harness (no Azure)
-├── download.sh            # Fetch + byte-verify the CMS source
-├── run_local.py           # Execute the notebook chain in one JVM
+├── ingest.py              # Find, download and verify one CMS year
+├── run_local.py           # Run the notebook chain for one year in one JVM
 ├── publish_dashboard.py   # Gold → payload, chained into the builder + parity gate
 ├── build_explorer_data.py # Gold → tiered Parquet
+├── page_facts.py          # Fill the numbers quoted in the page's prose
 ├── stamp_assets.py        # Content-hash the dashboard's script/style tags
 ├── verify_explorer_parity.py
 └── RUN_LOG.md             # Transcript of real runs
@@ -193,11 +208,11 @@ infrastructure/            # Terraform IaC
 <details>
 <summary><b>About the data</b> — source, grain, and three caveats that shape everything</summary>
 
-[**Medicare Physician & Other Practitioners — by Provider and Service (2023)**](https://data.cms.gov/provider-summary-by-type-of-service/medicare-physician-other-practitioners/medicare-physician-other-practitioners-by-provider-and-service) · CMS · 9,660,647 rows / 3.06 GB · **Public Domain**
+[**Medicare Physician & Other Practitioners — by Provider and Service (2020–2024)**](https://data.cms.gov/provider-summary-by-type-of-service/medicare-physician-other-practitioners/medicare-physician-other-practitioners-by-provider-and-service) · CMS · about 9.7 million rows a year · **Public Domain**
 
 Grain: `NPI × HCPCS × place-of-service`, 28 columns. The dataset reports **Submitted Charge**, **Medicare Allowed**, **Medicare Paid**, and **Medicare Standardized** (paid, with geographic adjustment removed) — the relationships between those four drive every insight here.
 
-- **Suppression.** CMS withholds any provider-service row covering fewer than 11 beneficiaries. Against its national file, these records hold about 83% of 2023 payments and about 59% of drug payments.
+- **Suppression.** CMS withholds any provider-service row covering fewer than 11 beneficiaries. Against its national file, these records hold about 81% of 2024 payments and about 56% of drug payments.
 - **Participation is a service attribute.** The flag is "Y" when at least one claim for that provider, procedure and setting was participating or accepted assignment. It cannot count non-participating providers.
 - **`Tot_Benes` is not a patient count.** It is per-row, so summing across procedures double-counts patients. Every per-beneficiary figure here is labelled a *proxy*.
 

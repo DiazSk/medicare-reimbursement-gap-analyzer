@@ -1,199 +1,157 @@
-"""Load Gold Delta tables into pandas DataFrames.
+"""Load Gold Delta tables for the dashboards and the publishing scripts.
 
-Two sources, one interface:
+Reads one year of each yearly table: ``DATA_YEAR`` if set, else the latest year in
+``gold_trend_yearly``, which is the last table a year's run writes.
 
-* **Local (default when ``LAKEHOUSE_LOCAL_ROOT`` is set)** — reads the Gold tables
-  produced by ``pipeline/run_local.py`` straight off disk. No credentials, no cloud.
-  This is the supported path: the Azure subscription behind the ADLS reader is retired.
-* **ADLS Gen2** — the original path, kept intact. Uses the `deltalake` Python library
-  so the dashboard never needed a Databricks SQL warehouse (saves DBUs). Auth is via
-  Azure SP credentials from environment variables, populated by python-dotenv from a
-  gitignored `.env` file at the repo root.
+The root is ``LAKEHOUSE_LOCAL_ROOT``, or ``data/v2`` in this repo when that exists, else
+the ADLS account the project was first deployed on (credentials from ``.env``; that
+subscription is retired).
 
-Set ``DATA_LOADER_STRICT=1`` to turn load failures into exceptions instead of empty
-DataFrames. The publish step sets it, because an empty frame there would silently
-ship an empty dashboard.
-
-Each loader caches its result in module-global state so a hot-reload of a
-marimo cell doesn't re-fetch from ADLS. Set ``DATA_LOADER_FORCE_REFRESH=1``
-in the environment to bypass the cache.
+A failed load returns an empty DataFrame so a dashboard can show a message instead of
+crashing. ``DATA_LOADER_STRICT=1`` raises instead; the publishing scripts set it, because an
+empty frame there would publish an empty page.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+from functools import lru_cache
 from pathlib import Path
-from typing import Optional
 
 import pandas as pd
+import pyarrow as pa
 
 logger = logging.getLogger(__name__)
-
-# Soft-import dotenv: optional locally, never assumed in production.
-try:
-    from dotenv import load_dotenv  # type: ignore[import-not-found]
-    _DOTENV = True
-except ImportError:
-    _DOTENV = False
-    def load_dotenv(*_a, **_kw): return False  # no-op fallback
-
-
-# Soft-import deltalake: dashboard demo file should still work even if not installed.
-try:
-    from deltalake import DeltaTable  # type: ignore[import-not-found]
-    _DELTALAKE = True
-except ImportError:
-    _DELTALAKE = False
-    DeltaTable = None  # type: ignore[assignment]
+REPO = Path(__file__).resolve().parents[2]
+AZURE_VARS = {
+    "azure_storage_account_name": "AZURE_STORAGE_ACCOUNT",
+    "azure_tenant_id": "AZURE_TENANT_ID",
+    "azure_client_id": "AZURE_CLIENT_ID",
+    "azure_client_secret": "AZURE_CLIENT_SECRET",
+}
 
 
-_CACHE: dict[str, pd.DataFrame] = {}
-
-
-def _load_env() -> None:
-    """Best-effort load of `.env` at the repo root. Silent on miss."""
-    if not _DOTENV:
-        return
-    # __file__ → dashboard/utils/data_loader.py; repo root is 2 parents up.
-    repo_root = Path(__file__).resolve().parents[2]
-    env_path = repo_root / ".env"
-    if env_path.is_file():
-        load_dotenv(env_path, override=False)
-
-
-def _storage_options() -> dict[str, str]:
-    """Build the deltalake `storage_options` dict from env vars."""
-    _load_env()
-    required = [
-        "AZURE_STORAGE_ACCOUNT",
-        "AZURE_TENANT_ID",
-        "AZURE_CLIENT_ID",
-        "AZURE_CLIENT_SECRET",
-    ]
-    missing = [k for k in required if not os.getenv(k)]
-    if missing:
-        raise RuntimeError(
-            f"Missing env vars for ADLS auth: {missing}. "
-            f"Copy .env.example to .env and fill in the rotated SP client secret."
-        )
-    return {
-        "azure_storage_account_name": os.environ["AZURE_STORAGE_ACCOUNT"],
-        "azure_tenant_id":            os.environ["AZURE_TENANT_ID"],
-        "azure_client_id":            os.environ["AZURE_CLIENT_ID"],
-        "azure_client_secret":        os.environ["AZURE_CLIENT_SECRET"],
-    }
-
-
-def _local_root() -> Optional[str]:
-    """Local lakehouse root, if this process is configured for local mode."""
+def local_root() -> str | None:
     root = os.getenv("LAKEHOUSE_LOCAL_ROOT")
-    return root.rstrip("/") if root else None
-
-
-def _gold_uri(table_name: str) -> str:
-    """Path or URI for a Gold table — local filesystem, else ABFSS."""
-    root = _local_root()
     if root:
-        return f"{root}/gold/{table_name}/"
-    account = os.getenv("AZURE_STORAGE_ACCOUNT", "sthealthcareplatdev")
-    return f"abfss://gold@{account}.dfs.core.windows.net/{table_name}/"
+        return root.rstrip("/")
+    default = REPO / "data" / "v2"
+    return str(default) if (default / "gold").is_dir() else None
 
 
-def _load_table(table_name: str, empty_columns: Optional[list[str]] = None) -> pd.DataFrame:
-    """Load one Gold Delta table; return empty DF (with optional schema) on any failure."""
-    force = os.getenv("DATA_LOADER_FORCE_REFRESH") == "1"
-    if not force and table_name in _CACHE:
-        return _CACHE[table_name]
-
-    strict = os.getenv("DATA_LOADER_STRICT") == "1"
-
-    if not _DELTALAKE:
-        msg = f"deltalake not installed; cannot load {table_name}"
-        if strict:
-            raise RuntimeError(msg)
-        logger.warning("%s — returning empty DataFrame", msg)
-        return pd.DataFrame(columns=empty_columns or [])
-
+def _azure_options() -> dict[str, str]:
     try:
-        # Local mode needs no credentials; ADLS does.
-        opts = None if _local_root() else _storage_options()
-        dt = DeltaTable(_gold_uri(table_name), storage_options=opts)
-        df = dt.to_pandas()
-        _CACHE[table_name] = df
-        return df
-    except Exception as exc:  # noqa: BLE001 — the UI degrades instead of crashing
-        if strict:
+        from dotenv import load_dotenv
+        load_dotenv(REPO / ".env", override=False)
+    except ImportError:
+        pass
+    missing = [v for v in AZURE_VARS.values() if not os.getenv(v)]
+    if missing:
+        raise RuntimeError(f"No local lakehouse, and these are unset for ADLS: {missing}")
+    return {option: os.environ[v] for option, v in AZURE_VARS.items()}
+
+
+def _table(name: str, container: str = "gold"):
+    from deltalake import DeltaTable
+
+    root = local_root()
+    if root:
+        return DeltaTable(f"{root}/{container}/{name}")
+    options = _azure_options()
+    account = options["azure_storage_account_name"]
+    return DeltaTable(f"abfss://{container}@{account}.dfs.core.windows.net/{name}",
+                      storage_options=options)
+
+
+@lru_cache(maxsize=1)
+def data_year() -> int:
+    """The year every loader below reads."""
+    if os.getenv("DATA_YEAR"):
+        return int(os.environ["DATA_YEAR"])
+    years = _table("gold_trend_yearly").to_pyarrow_table(columns=["source_year"])
+    return max(years["source_year"].to_pylist())
+
+
+def _year_filter(table):
+    if "source_year" in table.metadata().partition_columns:
+        return [("source_year", "=", str(data_year()))]
+    return None
+
+
+def floats(rows: pa.Table) -> pa.Table:
+    """DECIMAL to float64. pandas holds DECIMAL as Python objects, which it cannot rank or plot."""
+    return rows.cast(pa.schema([
+        f.with_type(pa.float64()) if pa.types.is_decimal(f.type) else f for f in rows.schema]))
+
+
+@lru_cache(maxsize=None)
+def _load(name: str, container: str = "gold", every_year: bool = False) -> pd.DataFrame:
+    try:
+        table = _table(name, container)
+        rows = table.to_pyarrow_table(partitions=None if every_year else _year_filter(table))
+        return floats(rows).to_pandas()
+    except Exception as exc:  # noqa: BLE001 - the UI shows a message instead of crashing
+        if os.getenv("DATA_LOADER_STRICT") == "1":
             raise
-        logger.warning(
-            "Failed to load Gold table %s: %s. "
-            "Set LAKEHOUSE_LOCAL_ROOT and run pipeline/run_local.py, "
-            "or check .env auth for ADLS.",
-            table_name, exc,
-        )
-        return pd.DataFrame(columns=empty_columns or [])
+        logger.warning("Could not load %s: %s. Run pipeline/run_local.py first.", name, exc)
+        return pd.DataFrame()
 
 
-# ── Public loaders, one per Gold table ──────────────────────────────────────
+def load_provider_year() -> pd.DataFrame:
+    """One row per NPI for the year: attributes, participation status and totals."""
+    return _load("provider_year")
+
 
 def load_dim_provider() -> pd.DataFrame:
-    return _load_table("dim_provider", empty_columns=[
-        "npi", "display_name", "credentials_raw", "provider_tier", "specialty",
-        "state_abrvtn", "city", "ruca_bucket", "is_rural", "is_participating",
-        "total_mdcr_pymt", "total_services", "n_distinct_hcpcs",
-    ])
+    """Every version of every provider (SCD type 2), across all years."""
+    return _load("dim_provider")
 
 
 def load_dim_hcpcs() -> pd.DataFrame:
-    return _load_table("dim_hcpcs", empty_columns=[
-        "hcpcs_cd", "hcpcs_desc", "is_drug", "hcpcs_family",
-        "national_services", "national_mdcr_pymt", "n_providers",
-    ])
+    return _load("dim_hcpcs")
 
 
 def load_dim_geography() -> pd.DataFrame:
-    return _load_table("dim_geography", empty_columns=[
-        "state_abrvtn", "state_fips", "n_providers", "total_benes_proxy",
-        "total_mdcr_pymt", "rural_share_of_rows", "avg_geo_adj_factor",
-    ])
-
-
-def load_fact_provider_service() -> pd.DataFrame:
-    return _load_table("fact_provider_service")
+    return _load("dim_geography")
 
 
 def load_hero_geo_arbitrage() -> pd.DataFrame:
-    return _load_table("gold_hero_geo_arbitrage", empty_columns=[
-        "state_abrvtn", "ruca_bucket", "total_geo_premium", "total_pymt",
-        "total_stdzd", "total_benes_proxy", "total_services",
-        "avg_geo_adj_factor", "geo_premium_per_bene",
-    ])
+    return _load("gold_hero_geo_arbitrage")
 
 
 def load_hero_non_par_premium() -> pd.DataFrame:
-    return _load_table("gold_hero_non_par_premium", empty_columns=[
-        "specialty", "exposure_par_Y", "exposure_par_N",
-        "n_providers_Y", "n_providers_N",
-        "total_mdcr_pymt_Y", "total_mdcr_pymt_N", "non_par_premium_pct",
-    ])
+    return _load("gold_hero_non_par_premium")
 
 
 def load_hero_jcode_concentration() -> pd.DataFrame:
-    return _load_table("gold_hero_jcode_concentration", empty_columns=[
-        "npi", "specialty", "state_abrvtn", "drug_mdcr_pymt", "drug_services",
-        "total_mdcr_pymt", "drug_share", "is_drug_dependent",
-        "cum_share_providers", "cum_share_drug",
-    ])
+    return _load("gold_hero_jcode_concentration")
 
 
 def load_hero_credentials_markup() -> pd.DataFrame:
-    return _load_table("gold_hero_credentials_markup")
+    return _load("gold_hero_credentials_markup")
 
 
 def load_hero_site_neutral() -> pd.DataFrame:
-    return _load_table("gold_hero_site_neutral", empty_columns=[
-        "hcpcs_cd", "hcpcs_desc", "is_drug",
-        "F_pymt", "F_svcs", "F_total",
-        "O_pymt", "O_svcs", "O_total",
-        "site_ratio", "site_neutral_savings",
-    ])
+    return _load("gold_hero_site_neutral")
+
+
+def load_ref_basket() -> pd.DataFrame:
+    return _load("ref_basket")
+
+
+def load_trend_yearly() -> pd.DataFrame:
+    """One row per loaded year, oldest first."""
+    df = _load("gold_trend_yearly", every_year=True)
+    return df if df.empty else df.sort_values("source_year")
+
+
+def load_ingestion_log() -> pd.DataFrame:
+    """Every CMS release loaded into Bronze."""
+    return _load("ingestion_log", container="ops")
+
+
+def load_fact_arrow(columns: list[str] | None):
+    """One year of the fact table as pyarrow. About 10M rows: far lighter than pandas."""
+    table = _table("fact_provider_service")
+    return table.to_pyarrow_table(partitions=_year_filter(table), columns=columns)

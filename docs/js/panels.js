@@ -87,6 +87,11 @@
     return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0 };
   }
 
+  const providers = (n) => `${count(n)} provider${n === 1 ? "" : "s"}`;
+  // A difference between two percentages is in points, not percent.
+  const points = (v, d) => (Number.isFinite(v)
+    ? `${v > 0 ? "+" : ""}${(v * 100).toFixed(d ?? 1)}` : "—");
+
   const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -373,56 +378,45 @@
   function renderHero2(view, filters) {
     const st = view.nonparStats;
     const hi = filters.spec === "all" ? null : filters.spec;
-    // Specialties with a real non-par cohort, PLUS whichever one the filter
-    // selected. Warn, never hide: filtering to Orthopedic Surgery must show its
-    // +2,223% wearing a thin-sample badge, not silently drop the panel's only row.
-    // The unselected exclusions are named in the caveat line under the chart.
+    // Specialties with a real non-par cohort, PLUS whichever one the filter selected.
+    // Warn, never hide: a thin specialty still shows, hollow and badged.
     const ok = view.nonpar.filter(d => d.measurable || d.specialty === hi)
-      .sort((a, b) => b.premium_pct - a.premium_pct);
+      .sort((a, b) => b.gap - a.gap);
     const forced = !!hi && view.nonpar.some(d => d.specialty === hi && !d.measurable);
 
-    /* Three semantics, three channels -- and one of them is now free. Stage 7c put
-       sign on BOTH position and filled/hollow, which was redundant: with a zero
-       rule, position is unambiguous on its own. So filled/hollow carries
-       RELIABILITY, which is the thing this panel most needs to signal, and the
-       1.67:1 alpha fade it replaced is gone for good.
-
-         sign         position across the zero rule
-         reliability  filled (ok) vs hollow (thin / very-thin)
-         selection    the --seal band behind the row, plus the label going to ink */
+    /* Three things to say, three channels: sign is the position across the zero rule,
+       reliability is filled (enough providers) or hollow (thin), and selection is the band
+       behind the row plus the label going to ink. */
     const h2title = `Specialties with at least ${st.min_nonpar_providers} `
       + `providers with non-participating records`
       + (forced ? ` · plus ${hi}, hollow as a thin sample` : "");
     mountSvg("cNonPar", h2title, {
       rows: ok,
       label: (d) => d.specialty,
-      value: (d) => d.premium_pct,
-      fmt: (v) => pct(v, 0),
-      // pct(v, 0) renders -0.615 as "-62%" while this page's own prose
-      // (pinned in panels.test.js) quotes -61.5%. The value column must not
-      // contradict the sentence beside it.
-      fmtValue: (v) => pct(v),
+      value: (d) => d.gap,
+      fmt: (v) => points(v, 0),
+      fmtValue: (v) => points(v),
       signed: true,
       filled: (d) => isReliable(reliability(Number(d.n_n))),
       emphasis: (label) => label === hi,
       family: T().sans,
       highlight: (d) => !!hi && d.specialty === hi,
-      axisTitle: "Billed-minus-paid gap, non-participating vs. participating",
-      aria: "Billed-minus-paid gap on non-participating records by specialty",
+      axisTitle: "Difference in unpaid share (points)",
+      aria: "Difference in the unpaid share of the allowed amount, by specialty",
       tip: (d) => ({
         label: d.specialty,
-        value: `${pct(d.premium_pct)} ${d.premium_pct < 0 ? "smaller" : "larger"} billed-minus-paid gap`,
-        note: `participating ${money(d.exp_y)}/beneficiary (${count(d.n_y)} providers) · `
-          + `non-participating ${money(d.exp_n)}/beneficiary (${count(d.n_n)} providers)`,
+        value: `${pct(d.share_n)} unpaid vs. ${pct(d.share_y)}`,
+        note: `non-participating vs. participating · ${count(d.cells)} matched services · `
+          + `${providers(d.n_n)}`,
       }),
     });
 
-    // The denominators ARE the story, so they get their own chart rather than a
-    // second axis. Log scale: the two cohorts differ by three orders of magnitude.
+    // How many providers stand behind each share. Log scale: the two groups differ by
+    // three orders of magnitude.
     const cohort = view.nonpar.slice()
       .sort((a, b) => (b.n_n || 0) - (a.n_n || 0)).slice(0, 12);
     // The 4th argument selects the renderer; without it mountSvg would call dotPlot.
-    mountSvg("cNonParAbs", "Why the ratios are fragile: cohort sizes (log scale)", {
+    mountSvg("cNonParAbs", "How many providers stand behind each share (log scale)", {
       rows: cohort,
       label: (d) => d.specialty,
       a: (d) => d.n_y,
@@ -437,9 +431,11 @@
 
     staticTable("tNonPar", [
       { h: "Specialty", left: true, get: (d) => d.specialty },
-      { h: "Gap vs. participating", get: (d) => pct(d.premium_pct) },
-      { h: "Participating $/benef.", get: (d) => money(d.exp_y, 2) },
-      { h: "Non-participating $/benef.", get: (d) => money(d.exp_n, 2) },
+      { h: "Unpaid, non-participating", get: (d) => pct(d.share_n) },
+      { h: "Unpaid, participating", get: (d) => pct(d.share_y) },
+      { h: "Difference (points)", get: (d) => points(d.gap) },
+      { h: "Matched services", get: (d) => count(d.cells) },
+      { h: "Allowed, non-participating", get: (d) => money(d.allowed) },
       { h: "Providers, participating records", get: (d) => count(d.n_y) },
       { h: "Providers, non-participating records", get: (d) => count(d.n_n) },
       // The threshold the chart encodes as filled-vs-hollow, said in words.
@@ -450,55 +446,47 @@
     document.getElementById("h2caveat").textContent = hero2Caveat(view);
   }
 
-  /* The metric is submitted charge minus Medicare payment. No patient is billed that:
-     their share is the ALLOWED amount minus the payment, and the submitted charge is
-     a list price. The prose has to say so every time it quotes the number. */
-  const LIST_PRICE = "The billed charge is a list price, not a patient's bill, and the two "
-    + "groups bill different mixes of procedures.";
+  // The allowed amount is what Medicare, the patient and any other insurer pay between them.
+  const UNPAID = "The unpaid part is the deductible, the coinsurance and anything another "
+    + "insurer owes. This file does not show who paid it.";
 
   function hero2Read(view) {
     const st = view.nonparStats;
     if (!st.specialties_compared) {
-      return "No specialty in this filter has both kinds of record, so there is nothing "
+      return "No service in this filter has both kinds of record, so there is nothing "
         + "to compare here.";
     }
     if (st.specialties_compared === 1) {
       const d = view.nonpar[0];
-      return `Reading it: In ${d.specialty}, the billed-minus-paid gap is `
-        + `${pct(Math.abs(d.premium_pct))} ${d.premium_pct >= 0 ? "LARGER" : "SMALLER"} on `
-        + `non-participating records — ${money(d.exp_n)} against ${money(d.exp_y)} per `
-        + `beneficiary-proxy — on ${count(d.n_n)} providers with non-participating records `
-        + `measured against ${count(d.n_y)} with participating ones. ${LIST_PRICE}`;
+      return `Reading it: in ${d.specialty}, ${pct(d.share_n)} of the allowed amount went unpaid `
+        + `by Medicare on non-participating records, against ${pct(d.share_y)} at participating `
+        + `rates for the same procedures and settings. That rests on ${providers(d.n_n)} with `
+        + `non-participating records and ${count(d.cells)} matched `
+        + `service${d.cells === 1 ? "" : "s"}. ${UNPAID}`;
     }
-    return `Reading it: Of ${st.specialties_compared} specialties with both kinds of record, `
-      + `${st.negative} show a smaller billed-minus-paid gap on the non-participating ones. `
-      + `That does not mean patients pay less. ${LIST_PRICE}`;
+    const gap = Math.abs(st.share_n - st.share_y);
+    return `Reading it: across ${st.specialties_compared} specialties and ${count(st.cells)} `
+      + `matched services, Medicare left ${pct(st.share_n)} of the allowed amount unpaid on `
+      + `non-participating records. At participating rates for the same services it would have `
+      + `been ${pct(st.share_y)}, a difference of ${(gap * 100).toFixed(1)} points on `
+      + `${money(st.allowed)} of allowed charges. ${UNPAID}`;
   }
 
   function hero2Caveat(view) {
-    const st = view.nonparStats;
+    const st = view.nonparStats, floor = count(st.min_nonpar_providers);
     if (!st.specialties_compared) return "";
     if (st.specialties_compared === 1) {
       const d = view.nonpar[0];
-      if (d.measurable) {
-        return `Why it is not badged: ${count(d.n_n)} providers with non-participating records is at or above `
-          + `the ${count(st.min_nonpar_providers)} this dashboard treats as a stable denominator, `
-          + `so the ratio is read as a measurement rather than an artifact.`;
-      }
-      // This is the canonical guardrail case (Orthopedic Surgery, n=11). The
-      // number stays on screen, faded and badged -- suppressing it would hide the
-      // very artifact this panel exists to name.
-      return `Why it is badged: ${count(d.n_n)} providers with non-participating records is too small a `
-        + `denominator for a stable ratio — a handful of unusual bills moves it by hundreds of `
-        + `percent, which is why ${count(st.min_nonpar_providers)} is the floor for treating one `
-        + `as a finding. It is shown faded and labelled rather than hidden, because the `
-        + `denominator artifact is itself the point.`;
+      return d.measurable
+        ? `Why it is not badged: ${providers(d.n_n)} with non-participating records is at or above `
+          + `the ${floor} this page treats as enough for a stable share.`
+        : `Why it is badged: ${providers(d.n_n)} with non-participating records is too few for a `
+          + `stable share. One unusual biller can move it by several points, which is why ${floor} `
+          + `is the floor. It is shown hollow and labelled rather than hidden.`;
     }
-    return `Why the threshold: all ${st.positive} specialties showing a larger gap rest on `
-      + `11 or fewer providers with non-participating records. Orthopedic Surgery's +2,223% is `
-      + `11 providers measured against 20,699 — a denominator artifact, not a finding, which `
-      + `is why only the ${st.measurable} specialties with at least `
-      + `${st.min_nonpar_providers} such providers are charted.`;
+    return `Why the threshold: only ${st.measurable} of the ${st.specialties_compared} specialties `
+      + `have ${floor} or more providers with non-participating records, and only those are charted. `
+      + `In the others one unusual biller can move the share by several points.`;
   }
 
   /* ── HERO 3 ─────────────────────────────────────────────────────────────── */
@@ -508,10 +496,8 @@
        reference diagonal: 1px dashed --ink-3, which is 4.72:1 where the old
        --ink-muted was 2.96:1 and failed. */
     (() => {
-      /* Ruling V applies here too, even though these two charts cannot use
-         mountSvg: the viewBox must match the rendered width or the whole SVG scales
-         and every label scales with it. Measured: the host is 606px, so a hardcoded
-         520 would magnify by 1.17 and drift at any other viewport. Read the host. */
+      /* This chart cannot use mountSvg, but the same rule holds: the viewBox must match the
+         rendered width, or every label scales with the drawing. */
       const host = document.getElementById("cLorenz");
       const S = V(), t = T();
       const W = Math.max(320, host.clientWidth || 520), H = 360;
@@ -635,7 +621,7 @@
         + `so no Gini is reported.`;
     }
     // "Extreme" is a claim about the number, and a narrower cohort can be far
-    // more even than the national 0.906. Let the number pick its own adjective.
+    // more even than the nation as a whole. Let the number pick its own adjective.
     const verdict = k.gini >= 0.8 ? "extreme concentration"
       : k.gini >= 0.5 ? "substantial concentration"
         : "a relatively even distribution";
@@ -672,8 +658,8 @@
     const cells = rows.flatMap(d => tiers.map(t => d[t]))
       .filter(v => v !== null && v !== undefined);
     const lo = Math.min(...cells), hi = Math.max(...cells);
-    // Span the OBSERVED range, not zero to max: every value sits between 1.66x and
-    // 2.84x, so a zero-based ramp would crush all 24 cells into the top two bins.
+    // Span the OBSERVED range, not zero to max: the values sit close together, so a
+    // zero-based ramp would crush every cell into the top two bins.
     const span = hi - lo || 1;
     const ramp = T().ramp;
     const cellBin = (v) => Math.max(0, Math.min(3, Math.floor((v - lo) / span * 4)));
@@ -748,13 +734,13 @@
     }
 
     document.getElementById("h4read").textContent = (means.length >= 2 && widest)
-      ? `Reading it: averaged across these six codes, ${TIER_LABELS[means[0].t]} post the highest `
-        + `multiple of the allowed amount (${means[0].mean.toFixed(2)}x) and `
-        + `${TIER_LABELS[means[means.length - 1].t]} the lowest `
+      ? `Reading it: averaged across these six codes, the highest multiple of the allowed amount `
+        + `is ${TIER_LABELS[means[0].t]} (${means[0].mean.toFixed(2)}x) and the lowest is `
+        + `${TIER_LABELS[means[means.length - 1].t]} `
         + `(${means[means.length - 1].mean.toFixed(2)}x), with `
         + `${TIER_LABELS[means.find(m => m.t === "md") ? "md" : means[1].t]} at `
         + `${(means.find(m => m.t === "md") || means[1]).mean.toFixed(2)}x. The widest single-code `
-        + `spread is ${widest.d.hcpcs}, where ${TIER_LABELS[widest.hi.t]} post `
+        + `spread is ${widest.d.hcpcs}: ${TIER_LABELS[widest.hi.t]} at `
         + `${widest.hi.v.toFixed(2)}x against ${TIER_LABELS[widest.lo.t]} at `
         + `${widest.lo.v.toFixed(2)}x. For nurse practitioners and PAs, a higher ratio mostly `
         + `reflects a lower denominator: Medicare's allowed amount for them is set below the `
@@ -770,7 +756,7 @@
     const ss = view.siteStats;
 
     (() => {
-      // Ruling V: read the host rather than hardcoding, same as cLorenz above.
+      // Read the host's width rather than hardcoding it, same as cLorenz above.
       const host = document.getElementById("cSite");
       const S = V(), t = T();
       const W = Math.max(320, host.clientWidth || 520), H = 430;
@@ -854,7 +840,7 @@
       `Reading it: of ${count(ss.n_codes)} codes billed in both settings, `
       + `${count(ss.o_gt_f)} pay the physician MORE in an office and only `
       + `${count(ss.f_gt_o)} pay more in a facility — median facility rate is `
-      + `${ss.median_ratio}x the office rate. Netted out, facility billing is `
+      + `${Number(ss.median_ratio).toFixed(2)}x the office rate. Netted out, facility billing is `
       + `${money(Math.abs(ss.net))} ${ss.net < 0 ? "cheaper" : "dearer"} on the professional `
       + `fee alone.`;
     document.getElementById("h5caveat").textContent =
@@ -865,6 +851,73 @@
       + `saved — a genuine site-neutral estimate requires joining OPPS data. The `
       + `${money(ss.pos)} facility-premium tail is real, but it is outweighed by the `
       + `${money(Math.abs(ss.neg))} pointing the other way.`;
+  }
+
+  /* ── TREND ──────────────────────────────────────────────────────────────── */
+  /* The three predictions in docs/HYPOTHESES.md, judged by the thresholds written there
+     before the multi-year data was loaded. */
+  function trendVerdicts(trend) {
+    const first = trend[0], last = trend[trend.length - 1];
+    const both = (r) => r.np_visit_share + r.pa_visit_share;
+    const cover = trend.map((r) => r.coverage_pymt);
+    const moved = Math.max(...cover) - Math.min(...cover);
+    return [
+      { claim: "Nurse practitioners and PAs see a larger share of office visits every year",
+        held: trend.every((r, i) => !i || both(r) > both(trend[i - 1])),
+        found: `${pct(both(first))} in ${first.year}, ${pct(both(last))} in ${last.year}` },
+      { claim: "Drug payment is about as concentrated at the end as at the start",
+        held: Math.abs(last.drug_gini - first.drug_gini) <= 0.02,
+        found: `Gini ${first.drug_gini.toFixed(3)} in ${first.year}, `
+          + `${last.drug_gini.toFixed(3)} in ${last.year}` },
+      { claim: "This file covers a stable share of national Medicare payment",
+        held: moved <= 0.03,
+        found: `between ${pct(Math.min(...cover))} and ${pct(Math.max(...cover))}, a range of `
+          + `${(moved * 100).toFixed(1)} points against a limit of 3` },
+    ];
+  }
+
+  function trendRead(trend) {
+    return "Reading it: three predictions were written down before this was run. "
+      + trendVerdicts(trend).map((v) => `${v.claim}: ${v.held ? "held" : "wrong"}, ${v.found}.`)
+        .join(" ");
+  }
+
+  function renderTrend(trend) {
+    const years = trend.map((r) => r.year);
+    const col = (k) => trend.map((r) => r[k]);
+    const whole = (v) => pct(v, 0);
+    const draw = (id, title, spec) => mountSvg(id, title,
+      Object.assign({ years, height: 230 }, spec), "lineChart");
+    draw("cTrendVisits", "Share of office visits", {
+      max: 0.2, fmt: whole, fmtValue: pct,
+      series: [{ label: "Nurse practitioners", values: col("np_visit_share") },
+               { label: "PAs", values: col("pa_visit_share"), hollow: true }],
+      aria: "Share of office visits by nurse practitioners and physician assistants, by year",
+    });
+    draw("cTrendGini", "Drug-payment Gini", {
+      max: 1, fmt: (v) => v.toFixed(1), fmtValue: (v) => v.toFixed(3),
+      series: [{ label: "Gini", values: col("drug_gini") }],
+      aria: "Gini coefficient of drug payments across billing providers, by year",
+    });
+    draw("cTrendCover", "Share of national payment in this file", {
+      max: 1, fmt: whole, fmtValue: pct,
+      series: [{ label: "All services", values: col("coverage_pymt") },
+               { label: "Drug codes", values: col("coverage_drug_pymt"), hollow: true }],
+      aria: "Share of national Medicare payment covered by this file, by year",
+    });
+    staticTable("tTrend", [
+      { h: "Year", left: true, get: (r) => r.year },
+      { h: "NP share of visits", get: (r) => pct(r.np_visit_share) },
+      { h: "PA share of visits", get: (r) => pct(r.pa_visit_share) },
+      { h: "Office visits", get: (r) => count(r.office_visits) },
+      { h: "Drug Gini", get: (r) => r.drug_gini.toFixed(3) },
+      { h: "Top 1% of drug payment", get: (r) => pct(r.drug_top1_share) },
+      { h: "National payment covered", get: (r) => pct(r.coverage_pymt) },
+      { h: "Drug payment covered", get: (r) => pct(r.coverage_drug_pymt) },
+      { h: "Medicare paid", get: (r) => money(r.total_pymt) },
+      { h: "Records", get: (r) => count(r.n_records) },
+    ], trend);
+    document.getElementById("trendRead").textContent = trendRead(trend);
   }
 
   /* ── detail table ───────────────────────────────────────────────────────── */
@@ -954,11 +1007,12 @@
   root.MD.panels = {
     TIER_LABELS, binOf, pathBox, rampInk,
     renderKpis: renderStatics,   // alias: the ribbon and header render together
-    renderHero1, renderHero2, renderHero3, renderHero4, renderHero5,
+    renderHero1, renderHero2, renderHero3, renderHero4, renderHero5, renderTrend,
     renderProviders, renderStatics, geoByState, mountSvg,
     // Exported for docs/js/panels.test.js: these are the only DOM-free parts of
     // this module, and the 1- and 0-cohort prose is otherwise reachable only by a
     // human clicking through filters on a live page.
-    readouts: { hero1Read, hero1Ramp, hero2Read, hero2Caveat, hero3Read },
+    readouts: { hero1Read, hero1Ramp, hero2Read, hero2Caveat, hero3Read,
+                trendRead, trendVerdicts },
   };
 })(window);

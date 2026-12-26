@@ -22,7 +22,7 @@ __pycache__/
 # Marimo
 __marimo__/
 
-# Local lakehouse data (rebuilt from public CMS source via pipeline/download.sh)
+# Local lakehouse data (rebuilt from the public CMS source by pipeline/ingest.py)
 data/
 powerbi/data/
 *.parquet

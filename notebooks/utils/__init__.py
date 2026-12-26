@@ -30,7 +30,7 @@ from .paths import LOCAL_MODE, _LOCAL_ROOT
 class _WidgetShim:
     """Minimal stand-in for dbutils.widgets, backed by environment variables.
 
-    A widget named ``sample_mode`` reads from ``$SAMPLE_MODE``, falling back to the
+    A widget named ``source_year`` reads from ``$SOURCE_YEAR``, falling back to the
     default declared in the notebook — so the notebooks' own defaults stay in force.
     """
 
@@ -65,7 +65,7 @@ class _SecretsShim:
         raise RuntimeError(
             f"dbutils.secrets.get(scope={scope!r}, key={key!r}) is unavailable outside "
             "Databricks. Set LAKEHOUSE_LOCAL_ROOT to run against the local lakehouse "
-            "(see pipeline/download.sh), or run this notebook on a Databricks cluster."
+            "(see pipeline/ingest.py), or run this notebook on a Databricks cluster."
         )
 
     def listScopes(self):
@@ -132,6 +132,7 @@ def _configure_spark_submit_args() -> None:
         "--conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog",
         f"--conf spark.sql.shuffle.partitions={SHUFFLE_PARTITIONS}",
         "--conf spark.driver.maxResultSize=2g",
+        "--conf spark.sql.parquet.compression.codec=zstd",
         f"--conf spark.local.dir={spark_tmp}",
         "pyspark-shell",  # required sentinel: pyspark appends this arg list to spark-submit
     ]

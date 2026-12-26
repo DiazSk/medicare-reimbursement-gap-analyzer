@@ -26,7 +26,7 @@ public CMS source — see "Reproduce the whole pipeline locally" in the root REA
 - **No `azurerm_databricks_cluster`.** The 10-minute auto-terminate FinOps invariant is
   documented but enforced by hand in the workspace UI.
 - **No ADF pipeline/dataset/linked-service resources.** The CMS → Bronze ingest was
-  built in the portal, so the ADF resource here is an empty shell. `pipeline/download.sh`
+  built in the portal, so the ADF resource here is an empty shell. `pipeline/ingest.py`
   is the reproducible replacement.
 - **Region mismatch.** `azurerm_databricks_workspace` hardcodes `centralus` while
   everything else uses `var.location` (`westus2`).

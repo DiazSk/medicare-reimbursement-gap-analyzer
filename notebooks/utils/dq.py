@@ -1,5 +1,8 @@
 """Data-quality checks as data: a name and a function that counts violations.
 
+They run on one source_year at a time. `dim_provider` is the version of each provider in
+force that year; `dim_provider_history` is every version.
+
 A check passes when it counts zero. notebooks/tests/test_dq.py corrupts a good lakehouse
 once per check and proves that check notices, so none of these can pass by accident.
 """
@@ -9,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from pyspark.sql import DataFrame, functions as F
+from pyspark.sql import DataFrame, Window, functions as F
 
 from .credentials import SPECIALTY_TIERS, TIERS
 from .transforms import FACT_KEY, PROVIDER_ATTRIBUTES, in_scope
@@ -72,6 +75,25 @@ def _multi_valued_attributes(t: Tables) -> int:
     return t["silver"].groupBy("Rndrng_NPI").agg(differs.alias("bad")).filter("bad").count()
 
 
+def _broken_versions(t: Tables) -> int:
+    """Provider versions that overlap, leave a gap, run backwards or mislabel the current one."""
+    following = F.lead("valid_from_year").over(
+        Window.partitionBy("npi").orderBy("valid_from_year", "version"))
+    good = (
+        (F.col("is_current") == following.isNull())
+        & F.col("valid_to_year").eqNullSafe(following - 1)
+        & (F.coalesce("valid_to_year", "valid_from_year") >= F.col("valid_from_year"))
+    )
+    return _count(t["dim_provider_history"].withColumn("good", good), ~F.col("good"))
+
+
+def _above_national(t: Tables) -> int:
+    """Drug / non-drug halves where we hold more dollars than CMS paid nationally."""
+    held = t["fact"].groupBy("is_drug").agg(F.sum("Tot_Mdcr_Pymt_Amt").alias("held"))
+    return _count(held.join(t["national"], "is_drug", "left"),
+                  ~F.coalesce(F.col("held") <= F.col("national_pymt"), F.lit(False)))
+
+
 CHECKS: dict[str, Callable[[Tables], float]] = {
     # Silver: values are present and in their documented domain
     "npi_not_null": lambda t: _count(t["silver"], F.col("Rndrng_NPI").isNull()),
@@ -98,6 +120,7 @@ CHECKS: dict[str, Callable[[Tables], float]] = {
     # Gold: keys are unique and every fact row finds its dimensions
     "fact_grain_unique": lambda t: _duplicates(t["fact"], FACT_KEY),
     "dim_provider_unique": lambda t: _duplicates(t["dim_provider"], ["npi"]),
+    "provider_versions_contiguous": _broken_versions,
     "dim_hcpcs_unique": lambda t: _duplicates(t["dim_hcpcs"], ["hcpcs_cd"]),
     "dim_geography_unique": lambda t: _duplicates(t["dim_geography"], ["state_abrvtn"]),
     "fact_provider_exists": lambda t: _orphans(t["fact"], t["dim_provider"], "npi"),
@@ -108,15 +131,12 @@ CHECKS: dict[str, Callable[[Tables], float]] = {
     "rows_silver_to_fact": lambda t: abs(t["silver"].count() - t["fact"].count()),
     "dollars_silver_to_fact": lambda t: _dollar_gap(
         t["silver"], "Tot_Mdcr_Pymt_Amt", t["fact"], "Tot_Mdcr_Pymt_Amt"),
-    "dollars_fact_to_dim_provider": lambda t: _dollar_gap(
-        t["fact"], "Tot_Mdcr_Pymt_Amt", t["dim_provider"], "total_mdcr_pymt"),
+    "dollars_fact_to_provider_year": lambda t: _dollar_gap(
+        t["fact"], "Tot_Mdcr_Pymt_Amt", t["provider_year"], "total_mdcr_pymt"),
+    "dollars_within_national": _above_national,
     "decimal_drift": _drift,
 }
-# A 1,000-row sample is an arbitrary slice: it cannot reconcile to the full file and may
-# miss a specialty. Every other check still applies to it.
-FULL_LOAD_ONLY = {"rows_bronze_to_silver", "tier_specialties_present"}
 
 
-def run_checks(tables: Tables, only=None, sample: bool = False) -> list[Result]:
-    names = [n for n in (only or CHECKS) if not (sample and n in FULL_LOAD_ONLY)]
-    return [Result(n, CHECKS[n](tables)) for n in names]
+def run_checks(tables: Tables, only=None) -> list[Result]:
+    return [Result(n, CHECKS[n](tables)) for n in (only or CHECKS)]

@@ -5,17 +5,13 @@
    treat pipeline/verify_explorer_parity.py as the spec for these WHERE clauses,
    and docs/js/live.test.js as the tripwire that notices when one goes missing.
 
-   Three of those predicates are not WHERE clauses at all:
+   Two of those predicates are not WHERE clauses at all:
    - hero 4 reads cube_code_h4, which is pre-filtered at ROW grain to
-     Tot_Srvcs >= 25 AND provider_tier <> 'Other/Unknown'. A post-aggregation
-     HAVING over summed cells is a different filter and does not reproduce it.
-   - hero 2's patient exposure is BENEFICIARY-weighted (bw_sbmtd_sum /
-     bw_pymt_sum), not service-weighted. Using Tot_Sbmtd_Chrg/Tot_Mdcr_Pymt_Amt
-     gives $260.60 for Dermatology against a published $184.68 -- 41% off and
-     still plausible.
-   - hero 2's cohort counts come from cohorts grain 'h2' (fact grain), not 'h2p'
-     (provider grain), which gives Orthopedic Surgery 6 instead of 11 and so
-     flips its guardrail badge from "thin" to "very-thin". */
+     Tot_Srvcs >= 25. A HAVING over summed cells is a different filter and does not
+     reproduce it.
+   - hero 2 reads participation_cells, which keeps only the specialty x code x setting
+     cells that have both kinds of record. Its participating share is weighted by the
+     NON-participating dollars, so both sides carry the same mix of services. */
 (function (root) {
   "use strict";
 
@@ -34,13 +30,9 @@
   const round = (v, d) => (Number.isFinite(v) ? Number(v.toFixed(d)) : null);
 
   /* Each panel gets ONLY the predicates its chip discloses. Scoping every query
-     to all three filters looks harmless and is not: hero 2's cohort counts come
-     from `cohorts` grain 'h2', which is specialty x participation with no state
-     or RUCA dimension, so a state-filtered exposure ratio carried a NATIONAL
-     n_n -- 56 for NY x Dermatology, which reads as reliable, hides the badge and
-     leaves a 2-cell cohort presented at full opacity as a finding. There is no
-     state x specialty cohort grain to fix that with, which is the same reason
-     R24 refused to wire badgeH1. */
+     to all three filters looks harmless and is not: hero 2's cohort counts are
+     national per specialty, so a state-filtered share would carry a national
+     provider count, read as reliable, and hide the badge on a tiny cohort. */
   const COLUMN = { state: "state_abrvtn", ruca: "ruca_bucket", spec: "specialty" };
   function where(filters, dims, opts) {
     const c = dims
@@ -51,8 +43,8 @@
   }
 
   /* Session cache for the queries that take no filters at all. Heroes 4 and 5
-     and the J-code bar read cube_code / cube_code_h4, which carry no state,
-     ruca or specialty column; the participation scalars are national by design.
+     and the drug-code bar read cube_code / cube_code_h4, which carry no state,
+     ruca or specialty column.
      Promise-valued so two overlapping first calls share one query, and evicted
      on failure so a transient error is retried. */
   const _session = new Map();
@@ -81,79 +73,48 @@
       r.prem_per_bene = r.benes > 0 ? r.premium / r.benes : null;
     });
 
-    // Hero 2 -- beneficiary-weighted exposure, pivoted on participation.
+    // Hero 2 -- share of the allowed amount left unpaid, on matched services.
     // Scope: Specialty only, per its chip and its cohort grain.
     const nonpar = await E().query(`
-      WITH per AS (
-        SELECT specialty, is_participating,
-               SUM(bw_sbmtd_sum)  AS sbmtd,
-               SUM(bw_pymt_sum)   AS pymt,
-               SUM(Tot_Benes_sum) AS benes
-        FROM cube_dims ${where(filters, ["spec"])} GROUP BY 1, 2
-      ), exposure AS (
-        SELECT specialty, is_participating,
-               (sbmtd - pymt) / NULLIF(benes, 0) AS exp_per_bene
-        FROM per
+      WITH gap AS (
+        SELECT specialty, COUNT(*) AS cells, SUM(allowed_nonpar) AS allowed,
+               SUM(allowed_nonpar - paid_nonpar) AS unpaid_n,
+               SUM(allowed_nonpar * (1 - paid_par / allowed_par)) AS unpaid_y
+        FROM participation_cells ${where(filters, ["spec"])} GROUP BY 1
+      ), n AS (
+        SELECT k1 AS specialty,
+               SUM(CASE WHEN k2 = 'True'  THEN n_providers ELSE 0 END) AS n_y,
+               SUM(CASE WHEN k2 = 'False' THEN n_providers ELSE 0 END) AS n_n
+        FROM cohorts WHERE grain = 'h2' GROUP BY 1
       )
-      SELECT e.specialty,
-             MAX(CASE WHEN is_participating THEN exp_per_bene END)      AS exp_y,
-             MAX(CASE WHEN NOT is_participating THEN exp_per_bene END)  AS exp_n,
-             MAX(CASE WHEN is_participating THEN c.n END)               AS n_y,
-             MAX(CASE WHEN NOT is_participating THEN c.n END)           AS n_n
-      FROM exposure e
-      LEFT JOIN (SELECT k1 AS specialty, k2 AS par, SUM(n_providers) AS n
-                 FROM cohorts WHERE grain = 'h2' GROUP BY 1, 2) c
-        ON c.specialty = e.specialty
-       AND c.par = CASE WHEN e.is_participating THEN 'True' ELSE 'False' END
-      GROUP BY 1`);
-    nonpar.forEach((r) => {
-      // Both sides must exist. 68 of the 104 specialties have no non-par cohort
-      // at all, and SQL NULL coerces to 0 in JS arithmetic -- `exp_n - exp_y`
-      // would quietly yield premium_pct = -1 for every one of them, reporting 104
-      // compared specialties and 99 negative against a published 36 and 31.
-      r.premium_pct = Number.isFinite(r.exp_y) && Number.isFinite(r.exp_n) && r.exp_y > 0
-        ? (r.exp_n - r.exp_y) / r.exp_y : null;
-      r.measurable = (r.n_n || 0) >= G().RELIABLE;
-    });
-    // "Specialties where both groups appear" IS this filtered set, so the stats
-    // below are counted over it, not over the 104 rows the pivot returns. The
-    // unfiltered array reports 104 compared specialties against a published 36.
-    const compared = nonpar.filter((r) => Number.isFinite(r.premium_pct))
-                           .sort((a, b) => b.premium_pct - a.premium_pct);
+      SELECT specialty, unpaid_n / allowed AS share_n, unpaid_y / allowed AS share_y,
+             (unpaid_n - unpaid_y) / allowed AS gap, cells, allowed, n_y, n_n
+      FROM gap JOIN n USING (specialty) ORDER BY gap DESC`);
+    nonpar.forEach((r) => { r.measurable = (r.n_n || 0) >= G().RELIABLE; });
+    const total = (f) => nonpar.reduce((a, r) => a + f(r), 0);
+    const allowed = total((r) => r.allowed);
 
     const credRows = await once("credentials", credentialCells);
     const site = await once("site", siteCells);
-    // Kept only for the console KPI hook below. No page text quotes these: CMS sets
-    // the participation flag per provider x procedure x setting, so a count of
-    // "non-participating providers" is not something this file can support.
-    const par = await once("participation", () => E().query(`
-      SELECT SUM(CASE WHEN k2 = 'False' THEN n_providers ELSE 0 END) AS nonpar_providers,
-             SUM(CASE WHEN k2 = 'True'  THEN n_providers ELSE 0 END) AS par_providers,
-             SUM(n_providers)                                        AS n_providers
-      FROM cohorts WHERE grain = 'h2p'`));
 
-    // Nothing renders these two: renderStatics takes the raw snake_case DATA and
-    // runs once from init(). They exist as the console hook the notes named for
-    // verifying the live KPI against 93,719,556,238.83, so they carry the whole
-    // filter set.
+    // Nothing renders these two: the KPI ribbon is drawn once from the payload. They are a
+    // console hook for checking the live total against it.
     const kpi = (await E().query(`
       SELECT SUM(Tot_Mdcr_Pymt_Amt_sum) AS total_mdcr_pymt,
              SUM(Tot_Srvcs_sum) AS total_services
       FROM cube_dims ${where(filters, ["state", "ruca", "spec"])}`))[0];
-    Object.assign(kpi, par[0], {
-      nonpar_pct: par[0].n_providers > 0
-        ? round(par[0].nonpar_providers / par[0].n_providers, 6) : null,
-    });
 
     const view = {
       geo,
-      nonpar: compared,
+      nonpar,
       nonparStats: {
-        specialties_compared: compared.length,
-        positive: compared.filter((r) => r.premium_pct > 0).length,
-        negative: compared.filter((r) => r.premium_pct < 0).length,
-        measurable: compared.filter((r) => r.measurable).length,
+        specialties_compared: nonpar.length,
+        measurable: nonpar.filter((r) => r.measurable).length,
         min_nonpar_providers: G().RELIABLE,
+        cells: total((r) => r.cells),
+        allowed,
+        share_n: allowed > 0 ? total((r) => r.share_n * r.allowed) / allowed : null,
+        share_y: allowed > 0 ? total((r) => r.share_y * r.allowed) / allowed : null,
       },
       credentials: reshapeCredentials(credRows),
       credentialTiers: ["md", "np", "pa", "spec"],
@@ -221,14 +182,17 @@
                SUM(CASE WHEN place_of_srvc='F' THEN Tot_Mdcr_Pymt_Amt_sum END) AS f_tot,
                SUM(CASE WHEN place_of_srvc='F' THEN Tot_Srvcs_sum END)         AS f_svcs,
                SUM(CASE WHEN place_of_srvc='O' THEN Tot_Mdcr_Pymt_Amt_sum END) AS o_tot,
-               SUM(CASE WHEN place_of_srvc='O' THEN Tot_Srvcs_sum END)         AS o_svcs
+               SUM(CASE WHEN place_of_srvc='O' THEN Tot_Srvcs_sum END)         AS o_svcs,
+               SUM(CASE WHEN place_of_srvc='F' THEN Tot_Bene_Day_Srvcs_sum END) AS f_days,
+               SUM(CASE WHEN place_of_srvc='O' THEN Tot_Bene_Day_Srvcs_sum END) AS o_days
         FROM cube_code GROUP BY 1
       )
       SELECT hcpcs, '' AS desc, ROUND(f_tot / f_svcs, 2) AS f_pymt,
              ROUND(o_tot / o_svcs, 2) AS o_pymt, f_svcs,
              (f_tot / f_svcs) / NULLIF(o_tot / o_svcs, 0) AS ratio,
-             ((f_tot / f_svcs) - (o_tot / o_svcs)) * f_svcs AS savings
-      FROM per_code WHERE f_svcs >= 1000 AND o_svcs >= 1000`);
+             (ROUND(f_tot / f_svcs, 2) - ROUND(o_tot / o_svcs, 2)) * f_svcs AS savings
+      FROM per_code WHERE f_svcs >= 1000 AND o_svcs >= 1000
+        AND (f_svcs / f_days) / (o_svcs / o_days) BETWEEN 0.2 AND 5`);
   }
 
   /* Hero 3's Lorenz curve and the provider table are the only things needing npi

@@ -180,6 +180,10 @@
   /* KPI ribbon */
   .kpis { display: grid; gap: var(--gap); margin: 26px 0;
     grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); }
+  /* Six tiles: where all six do not fit, two rows of three rather than five and one. */
+  @media (min-width: 600px) and (max-width: 1160px) {
+    .kpis { grid-template-columns: repeat(3, 1fr); }
+  }
   .kpi { background: var(--sheet); border: 1px solid var(--hair);
     border-radius: var(--radius); padding: 15px 17px; }
   .kpi .label { font-size: 12px; color: var(--ink-2); text-transform: uppercase;
@@ -259,6 +263,7 @@
      the element: at 1.15fr of a two-column split it rendered at 0.56 and put the state
      codes at 5.3px. Full measure puts them back over 10px. */
   .split.stacked { grid-template-columns: 1fr; }
+  .split.three { grid-template-columns: repeat(3, 1fr); }
   /* No fixed height: an SVG scales to its viewBox, so a set height would letterbox it. */
   /* The one shared hover tip, driven by js/tip.js off the data-tip-* attributes
      every mark carries. pointer-events:none so it never eats the hover that is
@@ -432,7 +437,7 @@
   }
 
   @media (max-width: 860px) {
-    .split { grid-template-columns: 1fr; }
+    .split, .split.three { grid-template-columns: 1fr; }
     .filters .hint { text-align: left; margin-left: 0; }
     h1 { font-size: 22px; }
     .kpi .value { font-size: 22px; }

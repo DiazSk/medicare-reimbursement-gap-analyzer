@@ -1,18 +1,12 @@
-"""Canonical lakehouse paths for the medallion containers.
+"""Where every table lives. One code path, two roots.
 
-Two modes, one code path:
+* **Local**: set ``LAKEHOUSE_LOCAL_ROOT`` to a folder and everything resolves under it.
+* **Azure (default)**: ``abfss://`` URIs into the ADLS Gen2 containers the project was
+  first built on. That subscription is retired; the paths are kept so the notebooks still
+  describe a cloud deployment.
 
-* **Azure (default)** — `abfss://` URIs into the ADLS Gen2 containers, exactly as
-  the pipeline ran on Databricks.
-* **Local** — set ``LAKEHOUSE_LOCAL_ROOT`` to a directory and every path below
-  resolves under ``{root}/{container}/`` instead, so the same notebooks run on a
-  laptop against the public CMS download. The Azure subscription is retired; this
-  is what keeps the pipeline reproducible.
-
-Bronze differs by more than its prefix: on Azure it was JSON (written by the ADF
-ingest), locally it is the raw CMS CSV. So the glob, the reader format, and the
-reader options all switch together — a prefix-only flip would glob `*.json`
-against a directory of CSV and fail with "Path does not exist".
+``landing`` holds the CMS files exactly as downloaded by pipeline/ingest.py, one folder per
+dataset and year. Everything after it is Delta.
 """
 
 import os
@@ -31,30 +25,30 @@ def abfss(container: str, suffix: str) -> str:
     return f"abfss://{container}@{STORAGE_ACCOUNT}.dfs.core.windows.net/{suffix}"
 
 
-if LOCAL_MODE:
-    BRONZE_PHYSICIAN_GLOB = abfss("bronze", "*.csv")
-    BRONZE_FORMAT = "csv"
-    BRONZE_OPTIONS = {
-        "header": "true",
-        # RFC4180 doubles quotes to escape them; Spark's default escape is a
-        # backslash, which would mangle any quoted field containing one.
-        "escape": '"',
-        # Default (true) maps the 28 columns BY POSITION and never checks the
-        # header. False makes Spark validate names against CMS_RAW_SCHEMA and fail
-        # loudly if CMS ever reorders the file.
-        "enforceSchema": "false",
-        # Deliberately NOT multiLine: it makes the 3 GB file non-splittable (one
-        # core for the whole pipeline). Verified against the real file that no
-        # field contains a newline, so quoting alone is sufficient.
-    }
-else:
-    BRONZE_PHYSICIAN_GLOB = abfss("bronze", "*.json")
-    BRONZE_FORMAT = "json"
-    BRONZE_OPTIONS = {"multiLine": "true"}
+CSV_OPTIONS = {
+    "header": "true",
+    # RFC 4180 escapes a quote by doubling it; Spark's default escape is a backslash.
+    "escape": '"',
+    # The default maps columns by position and ignores the header. False compares names
+    # with the schema and fails if CMS ever reorders the file.
+    "enforceSchema": "false",
+    # Not multiLine: that makes a 3 GB file unsplittable. ingest.py's row count would
+    # already have failed on a line break inside a field.
+}
 
-SILVER_PHYSICIAN = abfss("silver", "physician_by_provider_service/")
-DQ_RESULTS = abfss("ops", "dq_results/")
+
+def LANDING(dataset: str, year: int) -> str:
+    return abfss("landing", f"{dataset}/{year}")
+
+
+def BRONZE(dataset: str) -> str:
+    return abfss("bronze", f"{dataset}/")
 
 
 def GOLD(name: str) -> str:
     return abfss("gold", f"{name}/")
+
+
+SILVER_PHYSICIAN = abfss("silver", "physician_by_provider_service/")
+INGESTION_LOG = abfss("ops", "ingestion_log/")
+DQ_RESULTS = abfss("ops", "dq_results/")

@@ -48,7 +48,11 @@ CORRUPTIONS = {
     "rows_bronze_to_silver": drop("silver", "Rndrng_NPI = '1'"),
     "rows_silver_to_fact": repeat_a_row("fact"),
     "dollars_silver_to_fact": set_where("fact", "npi = '1'", "Tot_Mdcr_Pymt_Amt", 0),
-    "dollars_fact_to_dim_provider": set_where("dim_provider", "npi = '1'", "total_mdcr_pymt", 0),
+    "provider_versions_contiguous":
+        set_where("dim_provider_history", "npi = '1'", "valid_to_year", 2022),
+    "dollars_fact_to_provider_year":
+        set_where("provider_year", "npi = '1'", "total_mdcr_pymt", 0),
+    "dollars_within_national": set_where("national", "is_drug", "national_pymt", 10937),
     "decimal_drift": set_where("silver", "Rndrng_NPI = '1'", "Tot_Mdcr_Pymt_Amt", 0),
 }
 
@@ -65,8 +69,3 @@ def test_every_check_has_a_corruption():
 def test_check_can_fail(tables, name):
     [result] = dq.run_checks(CORRUPTIONS[name](tables), only=[name])
     assert not result.passed
-
-
-def test_a_sample_skips_only_what_a_sample_cannot_satisfy(tables):
-    ran = {r.check for r in dq.run_checks(tables, sample=True)}
-    assert set(dq.CHECKS) - ran == dq.FULL_LOAD_ONLY

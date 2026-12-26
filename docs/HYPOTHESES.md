@@ -15,3 +15,13 @@ change from 2020 to 2021 is read as recovery first and as a trend only if later 
 **What this file cannot show.** CMS hides any provider × procedure × setting row with fewer
 than 11 patients, so a provider missing from a year may have been hidden and not gone. Visits
 billed "incident to" a physician appear under the physician, which understates the T1 share.
+
+## Results
+
+Added after the five years were loaded; everything above is unchanged since commit `81b8ada`.
+
+| # | Verdict | Measured |
+|---|---|---|
+| T1 | Held | 15.6% in 2020, then 16.9%, 18.5%, 19.7% and 21.1% in 2024. It rose in all four years, so the first step was not only recovery. |
+| T2 | Held | Gini 0.914 in 2020 and 0.917 in 2024. It peaked at 0.922 in 2021 and fell to 0.906 in 2023. |
+| T3 | Held, narrowly | Coverage ran from 80.5% (2024) to 83.3% (2021), a range of 2.8 points against a limit of 3. The low is the latest year, so this one could fail when 2025 is published. |

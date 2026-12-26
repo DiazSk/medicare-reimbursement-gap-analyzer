@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Explore — Medicare Reimbursement Gap</title>
-<meta name="description" content="Run SQL in your browser over tables aggregated from 9.66M CMS Medicare provider-service records.">
-<link rel="stylesheet" href="css/dash.css?v=1524c3cd">
+<meta name="description" content="Run SQL in your browser over tables aggregated from millions of CMS Medicare provider-service records.">
+<link rel="stylesheet" href="css/dash.css?v=9f81fa4e">
 </head>
 <body>
 <div class="wrap">
@@ -13,7 +13,8 @@
 <header class="page">
   <div>
     <h1>Explore the data</h1>
-    <p class="sub">Run SQL over tables aggregated from all 9,660,252 CMS provider-service records.
+    <p class="sub">Run SQL over tables aggregated from all <span data-fact="records">9,781,251</span> CMS provider-service
+      records for <span data-fact="year">2024</span>.
       Nothing is sent to a server — DuckDB runs locally in WebAssembly.</p>
     <p class="prov"><a href="index.html">← Back to the findings</a></p>
   </div>
@@ -24,8 +25,8 @@
   <h2>Query the cube directly</h2>
   <p class="why">DuckDB runs entirely in your browser — nothing is uploaded. Two tables are
     registered, both views read by HTTP range request rather than downloaded whole:
-    <code>cube_full</code> (863,230 rows — every dimension plus <code>hcpcs_cd</code> and the
-    six <code>Tot_*_sum</code> measures) and <code>providers</code> (1,396,961 rows,
+    <code>cube_full</code> (<span data-fact="rows_cube_full">818,017</span> rows — every dimension plus <code>hcpcs_cd</code> and the
+    six <code>Tot_*_sum</code> measures) and <code>providers</code> (<span data-fact="rows_providers">1,423,649</span> rows,
     one per NPI, participation flag and drug flag). Measure columns are summed and suffixed <code>_sum</code>.</p>
   <div class="filters">
     <div class="f wide">
@@ -37,7 +38,7 @@
   </div>
   <div class="filters" id="sqlExamples"></div>
   <div class="tblwrap"><table id="sqlTable"></table></div>
-  <div class="pcap"><span>Pl. VII &middot; Direct SQL over the cube &middot; Unit: cube row</span><span class="src">Source <code>cube_full.parquet</code> + <code>providers.parquet</code> &middot; <code>pipeline/build_explorer_data.py</code></span></div>
+  <div class="pcap"><span>Pl. VIII &middot; Direct SQL over the cube &middot; Unit: cube row</span><span class="src">Source <code>cube_full.parquet</code> + <code>providers.parquet</code> &middot; <code>pipeline/build_explorer_data.py</code></span></div>
 </section>
 
 <section class="plate">
@@ -56,16 +57,16 @@
   <div class="tblwrap"><table id="pTable"></table></div>
   <p class="read">Counts shown are cube rows at the selected grain, not distinct providers —
     arbitrary grains cannot be precomputed. Load the provider table for exact provider counts.</p>
-  <div class="pcap"><span>Pl. VIII &middot; Pivot over the published cube &middot; Unit: cube row</span><span class="src">Source <code>cube_dims.parquet</code> &middot; <code>pipeline/build_explorer_data.py</code></span></div>
+  <div class="pcap"><span>Pl. IX &middot; Pivot over the published cube &middot; Unit: cube row</span><span class="src">Source <code>cube_dims.parquet</code> &middot; <code>pipeline/build_explorer_data.py</code></span></div>
 </section>
 
 </div>
 <script src="js/format.js?v=73f63088"></script>
 <script src="js/charts.js?v=fdc6692b"></script>
-<script src="js/engine.js?v=fc322508"></script>
+<script src="js/engine.js?v=42f6e394"></script>
 <script src="js/permalink.js?v=d30e8b24"></script>
-<script src="js/svg.js?v=8ec4c82e"></script>
-<script src="js/explore.js?v=d324cea1"></script>
+<script src="js/svg.js?v=ff245288"></script>
+<script src="js/explore.js?v=cc5fb8f0"></script>
 <script src="js/tip.js?v=4383b651"></script>
 </body>
 </html>

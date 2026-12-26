@@ -6,10 +6,9 @@ dim_provider are both ~1M rows -- so this is where the dashboard's data budget i
 enforced: every table is either small enough to ship whole, or reduced to the
 specific shape a chart needs (a downsampled curve, a top-N slice, a scalar).
 
-Reads through dashboard/utils/data_loader.py so the marimo app and the static
-dashboard share one loader. DATA_LOADER_STRICT=1 is set here deliberately: that
-module's default behaviour is to swallow load failures and return an empty
-DataFrame, which would publish an empty dashboard rather than fail.
+Everything is for the latest loaded year except the trend, which has a row per year.
+DATA_LOADER_STRICT=1 is set because the loader otherwise returns an empty DataFrame when a
+load fails, and that would publish an empty dashboard.
 
 Usage:  python pipeline/publish_dashboard.py
 """
@@ -23,24 +22,23 @@ from datetime import date
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-os.environ.setdefault("LAKEHOUSE_LOCAL_ROOT", str(REPO / "data"))
 os.environ["DATA_LOADER_STRICT"] = "1"
 sys.path.insert(0, str(REPO / "dashboard"))
 
 import pandas as pd  # noqa: E402
 
+import page_facts  # noqa: E402
 from utils import data_loader as dl  # noqa: E402
 
 OUT = REPO / "docs" / "data.json"
-CMS_FILE = "MUP_PHY_R25_P05_V20_D23_Prov_Svc.csv"
 CMS_URL = ("https://data.cms.gov/provider-summary-by-type-of-service/"
            "medicare-physician-other-practitioners/"
            "medicare-physician-other-practitioners-by-provider-and-service")
 LORENZ_POINTS = 200
-# A specialty needs a real non-participating cohort before its premium means
-# anything. Below this, the ratio is denominator noise: Orthopedic Surgery's
-# headline +2,223% rests on 11 non-par providers against 20,699 participating.
+# Fewer providers than this on the non-participating side and a specialty's share is noise.
+# guardrails.js holds the same number as RELIABLE.
 MIN_NONPAR_PROVIDERS = 30
+EM_TIERS = {"md": "Physician (MD/DO)", "np": "Nurse Practitioner", "pa": "Physician Assistant"}
 INDEX = REPO / "docs" / "index.html"
 
 
@@ -91,17 +89,31 @@ def downsample(df: pd.DataFrame, n: int) -> pd.DataFrame:
     return df.iloc[sorted(set(idx))]
 
 
-def fact_row_count() -> int:
-    """Exact fact-table row count, read from the Delta log rather than the data.
+def em_averages(shared_codes) -> dict:
+    """Average charge and allowed amount for the shared office-visit codes, by credential.
 
-    Delta records num_records per file in the transaction log, so this is a
-    metadata-only read -- no reason to scan 9.6M rows to print one number.
+    Every tier is weighted by the physicians' own mix of code and setting, so a difference
+    between tiers is price and not a different mix of visits.
     """
-    from deltalake import DeltaTable
+    import duckdb
 
-    root = os.environ["LAKEHOUSE_LOCAL_ROOT"].rstrip("/")
-    actions = DeltaTable(f"{root}/gold/fact_provider_service/").get_add_actions(flatten=True)
-    return int(sum(actions.column("num_records").to_pylist()))
+    fact = dl.load_fact_arrow(["hcpcs_cd", "place_of_srvc", "provider_tier", "Tot_Srvcs",  # noqa: F841
+                               "Tot_Sbmtd_Chrg", "Tot_Mdcr_Alowd_Amt"])
+    rows = duckdb.execute("""
+        WITH cell AS (
+            SELECT hcpcs_cd, place_of_srvc, provider_tier, SUM(Tot_Srvcs)::DOUBLE AS n,
+                   SUM(Tot_Sbmtd_Chrg)::DOUBLE / SUM(Tot_Srvcs)::DOUBLE AS charge,
+                   SUM(Tot_Mdcr_Alowd_Amt)::DOUBLE / SUM(Tot_Srvcs)::DOUBLE AS allowed
+            FROM fact WHERE list_contains($codes, hcpcs_cd) GROUP BY ALL
+        ), mix AS (
+            SELECT hcpcs_cd, place_of_srvc, n AS weight FROM cell WHERE provider_tier = $md
+        )
+        SELECT provider_tier, SUM(charge * weight) / SUM(weight), SUM(allowed * weight) / SUM(weight)
+        FROM cell JOIN mix USING (hcpcs_cd, place_of_srvc) GROUP BY 1
+    """, {"codes": list(shared_codes), "md": EM_TIERS["md"]}).fetchall()
+    found = {tier: (charge, allowed) for tier, charge, allowed in rows}
+    return {k: {"charge": round(found[t][0], 2), "allowed": round(found[t][1], 2)}
+            for k, t in EM_TIERS.items()}
 
 
 def inject_into_index(payload: str) -> None:
@@ -130,36 +142,35 @@ def main() -> int:
     geo = require(dl.load_hero_geo_arbitrage(), "gold_hero_geo_arbitrage",
                   "state_abrvtn", "ruca_bucket", "total_geo_premium", "total_pymt")
     nonpar = require(dl.load_hero_non_par_premium(), "gold_hero_non_par_premium",
-                     "specialty", "non_par_premium_pct")
+                     "specialty", "unpaid_share_nonpar", "unpaid_share_par")
     jcode = require(dl.load_hero_jcode_concentration(), "gold_hero_jcode_concentration",
                     "npi", "drug_mdcr_pymt", "cum_share_providers", "cum_share_drug")
     cred = require(dl.load_hero_credentials_markup(), "gold_hero_credentials_markup",
                    "hcpcs_cd", "is_shared_e_and_m")
     site = require(dl.load_hero_site_neutral(), "gold_hero_site_neutral",
                    "hcpcs_cd", "F_pymt", "O_pymt", "site_neutral_savings")
-    dprov = require(dl.load_dim_provider(), "dim_provider",
-                    "npi", "specialty", "state_abrvtn", "total_mdcr_pymt")
+    dprov = require(dl.load_provider_year(), "provider_year",
+                    "npi", "participation_status", "provider_tier", "total_mdcr_pymt")
     dhcpcs = require(dl.load_dim_hcpcs(), "dim_hcpcs",
                      "hcpcs_cd", "is_drug", "national_mdcr_pymt")
     dgeo = require(dl.load_dim_geography(), "dim_geography",
                    "state_abrvtn", "n_providers", "total_mdcr_pymt")
-
-    for frame in (geo, nonpar, jcode, cred, site, dprov, dhcpcs, dgeo):
-        for c in frame.columns:
-            if frame[c].dtype == object and len(frame) and isinstance(
-                frame[c].iloc[0], (int, float)
-            ):
-                continue
+    trend = require(dl.load_trend_yearly(), "gold_trend_yearly",
+                    "source_year", "np_visit_share", "drug_gini", "coverage_pymt")
+    log = require(dl.load_ingestion_log(), "ops/ingestion_log", "dataset", "file")
+    year = dl.data_year()
+    release = log[(log["dataset"] == "provider_service") & (log["source_year"] == year)] \
+        .sort_values("loaded_at").iloc[-1]
 
     out: dict = {}
 
     # ── meta ────────────────────────────────────────────────────────────────
     out["meta"] = {
-        "cms_file": CMS_FILE,
+        "cms_file": release["file"],
         "cms_url": CMS_URL,
-        "data_year": 2023,
+        "data_year": year,
         "generated": date.today().isoformat(),
-        "source_rows": fact_row_count(),
+        "source_rows": int(trend.set_index("source_year").loc[year, "n_records"]),
     }
 
     # ── Hero 1: geographic arbitrage (state x RUCA, ships whole) ────────────
@@ -179,32 +190,27 @@ def main() -> int:
         if isinstance(r["state_abrvtn"], str) and len(r["state_abrvtn"]) == 2
     ]
 
-    # ── Hero 2: non-participating premium (per specialty, ships whole) ──────
-    np_rows = []
-    for _, r in nonpar.iterrows():
-        pct = num(r["non_par_premium_pct"])
-        if pct is None or not r["specialty"]:
-            continue
-        np_rows.append({
-            "specialty": r["specialty"],
-            "premium_pct": rnd(pct, 5),
-            "exp_y": rnd(r.get("exposure_par_Y")),
-            "exp_n": rnd(r.get("exposure_par_N")),
-            "n_y": rnd(r.get("n_providers_Y"), 0),
-            "n_n": rnd(r.get("n_providers_N"), 0),
-            "pymt_y": rnd(r.get("total_mdcr_pymt_Y")),
-            "pymt_n": rnd(r.get("total_mdcr_pymt_N")),
-        })
-    for d in np_rows:
-        d["measurable"] = (d["n_n"] or 0) >= MIN_NONPAR_PROVIDERS
-    np_rows.sort(key=lambda d: d["premium_pct"], reverse=True)
-    out["nonpar"] = np_rows
+    # ── Hero 2: unpaid share by participation (per specialty, ships whole) ──
+    out["nonpar"] = sorted(({
+        "specialty": r["specialty"],
+        "share_n": rnd(r["unpaid_share_nonpar"], 5),
+        "share_y": rnd(r["unpaid_share_par"], 5),
+        "gap": rnd(num(r["unpaid_share_nonpar"]) - num(r["unpaid_share_par"]), 5),
+        "cells": rnd(r["n_matched_cells"], 0),
+        "allowed": rnd(r["matched_allowed"]),
+        "n_y": rnd(r["n_providers_par"], 0),
+        "n_n": rnd(r["n_providers_nonpar"], 0),
+        "measurable": r["n_providers_nonpar"] >= MIN_NONPAR_PROVIDERS,
+    } for _, r in nonpar.iterrows()), key=lambda d: d["gap"], reverse=True)
+    matched = float(nonpar["matched_allowed"].map(num).sum())
     out["nonpar_stats"] = {
-        "specialties_compared": len(np_rows),
-        "positive": sum(1 for d in np_rows if d["premium_pct"] > 0),
-        "negative": sum(1 for d in np_rows if d["premium_pct"] < 0),
-        "measurable": sum(1 for d in np_rows if d["measurable"]),
+        "specialties_compared": len(out["nonpar"]),
+        "measurable": sum(d["measurable"] for d in out["nonpar"]),
         "min_nonpar_providers": MIN_NONPAR_PROVIDERS,
+        "cells": int(nonpar["n_matched_cells"].sum()),
+        "allowed": round(matched, 2),
+        "share_n": round(float(nonpar["unpaid_nonpar"].map(num).sum()) / matched, 5),
+        "share_y": round(float(nonpar["unpaid_expected"].map(num).sum()) / matched, 5),
     }
 
     # ── Hero 3: Lorenz curve + Gini ─────────────────────────────────────────
@@ -262,6 +268,7 @@ def main() -> int:
     out["credentials"] = [cred_row(r) for _, r in shared.iterrows()] + \
                          [cred_row(r) for _, r in rest.iterrows()]
     out["credential_tiers"] = list(present.keys())
+    out["em_averages"] = em_averages(shared["hcpcs_cd"])
 
     # ── Hero 5: site-neutral counterfactual ─────────────────────────────────
     site = site.copy()
@@ -280,7 +287,7 @@ def main() -> int:
     # Scatter shows the HIGHEST-VOLUME codes, not the extremes -- the mainstream
     # pattern is the finding, and ranking by savings would show only the tails.
     out["site_scatter"] = [site_row(r) for _, r in site.nlargest(60, "_svcs").iterrows()]
-    # Bars show both directions, because 830 of 972 codes point the other way.
+    # Bars show both directions, because most codes point the other way.
     out["site_bar_pos"] = [site_row(r) for _, r in site.nlargest(12, "_sav").iterrows()]
     out["site_bar_neg"] = [site_row(r) for _, r in site.nsmallest(12, "_sav").iterrows()]
     out["site_stats"] = {
@@ -288,7 +295,7 @@ def main() -> int:
         "f_gt_o": int((site["_ratio"] > 1).sum()),
         "o_gt_f": int((site["_ratio"] < 1).sum()),
         "pos": round(pos, 2), "neg": round(neg, 2), "net": round(pos + neg, 2),
-        "median_ratio": rnd(site["_ratio"].median(), 3),
+        "median_ratio": rnd(site["_ratio"].median(), 2),
     }
 
     # ── Detail table: top drug-dependent providers ──────────────────────────
@@ -308,28 +315,31 @@ def main() -> int:
     dgeo = dgeo.copy()
     dgeo["_pymt"] = dgeo["total_mdcr_pymt"].map(num)
     dgeo["_prov"] = dgeo["n_providers"].map(num)
-    med_premium = sorted(d["premium_pct"] for d in np_rows)
-    # Participation is counted on dim_provider (one row per NPI) rather than summed
-    # out of the pivot, which would double-count anyone billing in two specialties.
-    n_par = int((dprov["is_participating"] == True).sum())   # noqa: E712
-    n_nonpar = int((dprov["is_participating"] == False).sum())  # noqa: E712
-
+    status = dprov["participation_status"].value_counts()
     out["kpi"] = {
         "total_mdcr_pymt": round(float(dgeo["_pymt"].fillna(0).sum()), 2),
         "n_providers": int(len(dprov)),
         "n_hcpcs": int(len(dhcpcs)),
         "n_geographies": int(len(dgeo)),
-        "gini": round(gini, 4),
-        "nonpar_providers": n_nonpar,
-        "par_providers": n_par,
-        "nonpar_pct": round(n_nonpar / len(dprov), 6) if len(dprov) else None,
-        "median_non_par_premium_pct": (
-            round(med_premium[len(med_premium) // 2], 5) if med_premium else None
-        ),
+        "gini": round(gini, 3),
+        # The flag belongs to a provider x procedure x setting, so a provider can be both.
+        "participation": {k: int(status.get(k, 0)) for k in ("always", "mixed", "never")},
+        "unknown_credential": int((dprov["provider_tier"] == "Other/Unknown").sum()),
         "drug_dependent_providers": int((jd["_share"] > 0.60).sum()),
         "n_drug_providers": int(jd["_drug"].notna().sum()),
         **({"lorenz_" + k: v for k, v in top_pct.items()}),
     }
+
+    # ── Trend: one row per loaded year ──────────────────────────────────────
+    shares = ("np_visit_share", "pa_visit_share", "drug_gini", "drug_top1_share",
+              "coverage_pymt", "coverage_drug_pymt")
+    dollars = ("total_pymt", "drug_pymt", "national_pymt", "national_drug_pymt")
+    out["trend"] = [
+        {"year": int(r["source_year"]), "n_records": int(r["n_records"]),
+         "n_providers": int(r["n_providers"]), "office_visits": rnd(r["office_visits"], 0),
+         **{c: rnd(r[c], 5) for c in shares}, **{c: rnd(r[c]) for c in dollars}}
+        for _, r in trend.iterrows()
+    ]
 
     OUT.parent.mkdir(exist_ok=True)
     payload = json.dumps(out, separators=(",", ":"))
@@ -352,6 +362,8 @@ def main() -> int:
     if build.returncode != 0:
         print(f"FAIL: build_explorer_data.py exited {build.returncode}")
         return 1
+
+    page_facts.main()
 
     print("\nVerifying explorer/payload parity…")
     verify = subprocess.run(

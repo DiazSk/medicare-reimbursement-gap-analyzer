@@ -30,7 +30,7 @@
   // other three small cubes) -- it belongs with the always-loaded cubes, not
   // behind tier 2/3.
   const TIERS = {
-    1: ["cube_dims", "cube_code", "cube_code_h4", "cohorts"],
+    1: ["cube_dims", "cube_code", "cube_code_h4", "participation_cells", "cohorts"],
     2: ["providers_drug"],
     3: ["cube_full", "providers"],
   };

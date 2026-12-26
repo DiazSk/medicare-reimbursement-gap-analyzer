@@ -39,6 +39,8 @@ P.renderHero3(view);
 P.renderHero4(view);
 P.renderHero5(view);
 P.renderStatics(DATA);
+P.renderTrend(DATA.trend);
+P.renderHero2(view, { state: "all", ruca: "all", spec: "all" });
 const lorenz = hosts.cLorenz.innerHTML;
 const site = hosts.cSite.innerHTML;
 const cred = hosts.cCred.innerHTML;
@@ -139,15 +141,20 @@ test("cSite puts office payment on x and facility payment on y, sized by facilit
   });
 });
 
+// The dollar labels in the left gutter, bottom to top. The data decides how many there are.
+const siteTicks = [...site.matchAll(/<text x="54" [^>]*text-anchor="end"[^>]*>\$([\d,]+)</g)]
+  .map((m) => Number(m[1].replace(",", "")));
+
 test("cSite's grid rules are horizontal and its diagonal runs corner to corner", () => {
   const lines = [...site.matchAll(/<line [^>]*>/g)].map((m) => m[0]);
   assert.ok(lines.length >= 3);
   for (const l of lines) assert.equal(num(l, "y1"), num(l, "y2"), `non-horizontal rule: ${l}`);
-  // A rule at x(tick) is still horizontal, so also pin WHERE: one per y tick ($0, $200,
-  // $400), plus the x axis on the baseline.
+  // A rule at x(tick) is still horizontal, so also pin WHERE: one per y tick, plus
+  // the x axis on the baseline.
   const ys = [...new Set(lines.map((l) => num(l, "y1")))].sort((a, b) => b - a);
-  assert.equal(ys.length, 3, `expected rules at 3 distinct heights, got ${ys}`);
-  [0, 200, 400].forEach((v, i) => near(ys[i], site5.sy(v), `rule for $${v}`));
+  assert.ok(siteTicks.length >= 3 && siteTicks[0] === 0, `too few gridlines: ${siteTicks}`);
+  assert.equal(ys.length, siteTicks.length, `one rule per tick (${siteTicks}), got ${ys}`);
+  siteTicks.forEach((v, i) => near(ys[i], site5.sy(v), `rule for $${v}`));
   const [diag] = paths(site);
   near(diag.pts[0][0], S5.padL, "diagonal starts at x = 0");
   near(diag.pts[0][1], S5.H - S5.padB, "diagonal starts at y = 0");
@@ -157,10 +164,10 @@ test("cSite's grid rules are horizontal and its diagonal runs corner to corner",
 
 test("cSite's y tick labels are the y scale's own values", () => {
   // Dollar labels on the left gutter, in order, matching the x axis' dollars.
-  const y = [...site.matchAll(/<text x="54" [^>]*text-anchor="end"[^>]*>([^<]+)</g)].map((m) => m[1]);
   const x = [...site.matchAll(/text-anchor="middle"[^>]*>([^<]+)</g)].map((m) => m[1]);
-  assert.deepEqual(y, x);
-  assert.deepEqual(y, ["$0", "$200", "$400"]);
+  assert.deepEqual(siteTicks.map((v) => `$${v}`), x);
+  const step = siteTicks[1];
+  siteTicks.forEach((v, i) => assert.equal(v, i * step, `uneven ticks: ${siteTicks}`));
 });
 
 test("neither inline chart leaks NaN, Infinity or undefined into the markup", () => {
@@ -245,8 +252,8 @@ test("cSiteBar draws each HCPCS once, even when the two slices overlap", () => {
 
 test("the Lorenz table's top-N rows agree with the KPI ribbon", () => {
   /* Deriving the top-1% share from the plotted series lands on the nearest x,
-     0.98995 rather than 0.99, and renders 49.0% where the ribbon two screens up
-     says 48.9%. A text equivalent that disagrees with the figure it stands in for
+     0.98995 rather than 0.99, and can differ from the ribbon two screens up by a
+     tenth of a point. A text equivalent that disagrees with the figure it stands in for
      is worse than none. The top-N rows come from the payload; only the bottom-N
      rows are read off the curve. */
   P.renderHero3(view);
@@ -282,6 +289,23 @@ test("hero 4 blames the denominator, not what NPs and PAs ask for", () => {
 test("the KPI ribbon does not count non-participating providers", () => {
   // The flag is per provider x procedure x setting, so no provider count exists.
   assert.doesNotMatch(hosts.kpis.innerHTML, /articipating/);
-  assert.match(hosts.kpis.innerHTML, /9,660,252/);
+  assert.ok(hosts.kpis.innerHTML.includes(DATA.meta.source_rows.toLocaleString("en-US")));
   assert.doesNotMatch(hosts.prov.innerHTML, /claim rows/);
+});
+
+test("the trend panel plots every loaded year, and its table carries the same years", () => {
+  const n = DATA.trend.length;
+  for (const [id, lines] of [["cTrendVisits", 2], ["cTrendGini", 1], ["cTrendCover", 2]]) {
+    const html = hosts[id].innerHTML;
+    assert.equal((html.match(/<circle/g) || []).length, n * lines, `${id} dropped a point`);
+    assert.doesNotMatch(html, /NaN|undefined|Infinity/, id);
+  }
+  assert.equal((hosts.tTrend.innerHTML.match(/<tr>/g) || []).length, n + 1);
+});
+
+test("hero 2 charts the specialties with enough providers, in points", () => {
+  const dots = (hosts.cNonPar.innerHTML.match(/<circle/g) || []).length;
+  assert.equal(dots, DATA.nonpar_stats.measurable);
+  assert.doesNotMatch(hosts.cNonPar.innerHTML + hosts.tNonPar.innerHTML, /NaN|undefined/);
+  assert.match(hosts.tNonPar.innerHTML, /Unpaid, non-participating/);
 });

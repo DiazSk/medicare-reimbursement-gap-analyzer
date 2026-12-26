@@ -467,6 +467,42 @@
     return legend + frame(W, H, body, { aria: spec.aria });
   }
 
+  /* Yearly lines on a zero-based axis. One hue: two series differ by filled or hollow dots
+     and by the label printed at the end of each line. */
+  function lineChart(spec) {
+    const t = spec.t, years = spec.years || [];
+    if (years.length < 2) return `<p class="empty">A trend needs at least two years.</p>`;
+    const W = Math.max(280, spec.width == null ? 360 : spec.width);
+    const H = spec.height == null ? 230 : spec.height;
+    const x0 = 44, x1 = W - 24, y0 = H - 24, y1 = 12;
+    const x = scaleLinear([years[0], years[years.length - 1]], [x0 + 10, x1]);
+    const y = scaleLinear([0, spec.max], [y0, y1]);
+    let body = "";
+    for (const v of niceTicks(0, spec.max, 4)) {
+      body += rule(x0, x1, y(v), { stroke: t.hair })
+        + `<text x="${x0 - 8}" y="${n2(y(v) + 3.5)}" text-anchor="end" font-size="10.5" `
+        + `fill="${t.muted}">${esc(spec.fmt(v))}</text>`;
+    }
+    for (const yr of years) {
+      body += `<text x="${n2(x(yr))}" y="${H - 6}" text-anchor="middle" font-size="10.5" `
+        + `fill="${t.muted}">${yr}</text>`;
+    }
+    for (const s of spec.series) {
+      body += pathLine(s.values.map((v, i) => [x(years[i]), y(v)]), { stroke: t.series, width: 1.6 });
+      s.values.forEach((v, i) => {
+        body += dot(x(years[i]), y(v), 4, { filled: !s.hollow, series: t.series, sheet: t.sheet,
+          tip: { label: String(years[i]), value: spec.fmtValue(v), note: s.label } });
+      });
+      // Above a rising line and below a falling one, so the label never crosses its own line.
+      // The outline in the page colour keeps it legible over a gridline.
+      const [prev, last] = s.values.slice(-2);
+      body += `<text x="${x1}" y="${n2(y(last) + (last < prev ? 18 : -10))}" text-anchor="end" `
+        + `font-size="10.5" fill="${t.ink2}" stroke="${t.sheet}" stroke-width="4" `
+        + `paint-order="stroke">${esc(s.label)} ${esc(spec.fmtValue(last))}</text>`;
+    }
+    return frame(W, H, body, { aria: spec.aria });
+  }
+
   root.MD = root.MD || {};
   /* tipParts is exported for marks this module does not draw -- the choropleth
      builds its own <path> per state, and it should carry the same attributes as
@@ -474,5 +510,5 @@
   root.MD.svg = { esc, scaleLinear, scaleLog, scaleBand, niceTicks,
                   rule, dot, dumbbell, pathLine, bubble, tipParts,
                   axisBottom, axisLeft, labelWidth, zeroRule, frame,
-                  dotPlot, dumbbellPlot };
+                  dotPlot, dumbbellPlot, lineChart };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -829,3 +829,16 @@ test("suppressing repeats does not thin an axis whose labels already differ", ()
   assert.deepEqual(labels, ["0", "100", "200", "300", "400"]);
 });
 
+test("lineChart plots from zero, keeps years evenly spaced and labels clear of the line", () => {
+  const spec = (values) => ({ t: { series: "#111111", sheet: "#ffffff" }, years: [2020, 2021, 2022],
+    max: 1, width: 300, fmt: String, fmtValue: String, aria: "x", series: [{ label: "A", values }] });
+  const S = window.MD.svg;
+  const dots = (html) => [...html.matchAll(/<circle cx="([\d.]+)" cy="([\d.]+)"/g)].map((m) => m.slice(1).map(Number));
+  const labelY = (html) => Number(/y="([\d.]+)"[^>]*paint-order/.exec(html)[1]);
+  const up = S.lineChart(spec([0, 0.5, 1])), down = S.lineChart(spec([1, 0.5, 0]));
+  const d = dots(up);
+  assert.ok(Math.abs((d[1][0] - d[0][0]) - (d[2][0] - d[1][0])) < 0.02, "uneven years");
+  assert.ok(Math.abs((d[0][1] - d[1][1]) - (d[1][1] - d[2][1])) < 0.02, "not linear from zero");
+  assert.ok(labelY(up) < d[2][1] && labelY(down) > dots(down)[2][1]);
+  assert.match(S.lineChart(Object.assign(spec([1]), { years: [2024] })), /at least two years/);
+});

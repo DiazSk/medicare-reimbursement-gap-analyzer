@@ -29,15 +29,7 @@ def check(label, got, want, tol=0.01):
         failures.append(label)
 
 
-# Finding 5: a green run against STALE artifacts is worse than no run at all --
-# editing the builder and forgetting to re-execute it must not silently pass.
-#
-# Content-hashed, not mtime-compared. The mtime version failed on artifacts that
-# were perfectly current the moment the branch was merged, because git rewrites
-# every tracked file's mtime in one burst and wrote docs/ before pipeline/,
-# leaving all seven Parquet files 6-170 milliseconds "older" than the builder.
-# freshness_verdict lives beside write_manifest in the builder so the two cannot
-# drift out of agreement about the manifest's format.
+# A green run against stale files is worse than none, so check they came from this builder.
 sys.path.insert(0, str(REPO / "pipeline"))
 from build_explorer_data import freshness_verdict  # noqa: E402
 
@@ -47,10 +39,8 @@ if not fresh_ok:
     failures.append("freshness")
 
 con = duckdb.connect()
-# Finding 4: register every file the builder ships, not just the four the
-# original gate happened to check -- cube_full and providers are 54 of the
-# 63 MB shipped and had no view, so a break in either would go undetected.
-for name in ("cube_dims", "cube_code", "cube_code_h4", "cohorts",
+# Every file the builder ships gets a check below.
+for name in ("cube_dims", "cube_code", "cube_code_h4", "participation_cells", "cohorts",
              "providers_drug", "cube_full", "providers"):
     con.execute(
         f"CREATE VIEW {name} AS SELECT * FROM read_parquet('{DATA / (name + '.parquet')}')"
@@ -63,16 +53,14 @@ check(
     PAYLOAD["kpi"]["total_mdcr_pymt"],
 )
 
-# Finding 4: same KPI, independently from cube_full (finest grain, Tier 3).
-# A break specific to cube_full's own dimension set wouldn't show up above.
+# The same total from cube_full, the finest grain.
 check(
     "total medicare paid (cube_full)",
     con.execute("SELECT SUM(Tot_Mdcr_Pymt_Amt_sum) FROM cube_full").fetchone()[0],
     PAYLOAD["kpi"]["total_mdcr_pymt"],
 )
 
-# Finding 4: providers.parquet's own distinct-provider count against the KPI
-# ribbon's n_providers -- the other half of the 54 MB the old gate ignored.
+# The provider file against the KPI ribbon's provider count.
 check(
     "distinct providers (providers.parquet)",
     con.execute("SELECT COUNT(DISTINCT npi) FROM providers").fetchone()[0],
@@ -90,66 +78,32 @@ check(
         FROM cube_dims WHERE state_abrvtn = 'NY' AND in_top50_basket
     """).fetchone()[0],
     ny_static,
-    # Ruling A: measured divergence is $0.30, caused by the Gold mart's own
-    # DECIMAL(18,2) casting -- not predicate drift. 1.00 catches real drift
-    # while tolerating that cast; the brief's 1000.0 was 3 orders too loose.
+    # The mart rounds each cell to the cent, which moves the total by well under a dollar.
     tol=1.00,
 )
 
-# Hero 2 (Ruling R7-REVISED): the KPI-ribbon SCALAR is provider grain --
-# dim_provider's first(ignorenulls=True) pick per NPI -- so it's checked
-# against h2p, not h2. This is the ONLY thing h2p exists for.
-check(
-    "hero2 KPI non-par providers (h2p)",
-    con.execute("""
-        SELECT SUM(n_providers) FROM cohorts
-        WHERE grain = 'h2p' AND k2 = 'False'
-    """).fetchone()[0],
-    PAYLOAD["kpi"]["nonpar_providers"],
-    tol=0.5,
-)
+# Hero 2: the unpaid share on each side, over matched services.
+share_n, share_y, cells = con.execute("""
+    SELECT SUM(allowed_nonpar - paid_nonpar) / SUM(allowed_nonpar),
+           SUM(allowed_nonpar * (1 - paid_par / allowed_par)) / SUM(allowed_nonpar),
+           COUNT(*)
+    FROM participation_cells
+""").fetchone()
+stats = PAYLOAD["nonpar_stats"]
+check("hero2 unpaid share, non-participating (%)", share_n * 100, stats["share_n"] * 100, tol=0.001)
+check("hero2 unpaid share, participating (%)", share_y * 100, stats["share_y"] * 100, tol=0.001)
+check("hero2 matched services", cells, stats["cells"], tol=0)
 
-# Hero 2 (Ruling R7-REVISED, Finding 1): the guardrail badge reads a PER-CELL
-# count from h2 (fact grain), not the KPI total. The old gate only checked
-# the total summed across 104 specialties (SUM(n_providers) WHERE k2='False'),
-# which stayed at 1,130-ish even when every individual cell was wrong -- e.g.
-# h2 sourced from dim_provider gave Orthopedic Surgery 6 against a published
-# 11, which crosses the WEAK=11 threshold and flips the badge from "thin" to
-# "very-thin". Check one real published cell directly so that class of bug
-# cannot hide behind an aggregate.
-ortho = next(r for r in PAYLOAD["nonpar"] if r["specialty"] == "Orthopedic Surgery")
-check(
-    "hero2 cell: Orthopedic Surgery non-par providers (h2)",
-    con.execute("""
-        SELECT n_providers FROM cohorts
-        WHERE grain = 'h2' AND k1 = 'Orthopedic Surgery' AND k2 = 'False'
-    """).fetchone()[0],
-    ortho["n_n"],
-    tol=0.5,
-)
+# Hero 2: the badge reads a count per specialty, so compare every one of them. A total could
+# match while the individual counts were wrong.
+published = {r["specialty"]: r["n_n"] for r in PAYLOAD["nonpar"]}
+counted = dict(con.execute(
+    "SELECT k1, n_providers FROM cohorts WHERE grain = 'h2' AND k2 = 'False'").fetchall())
+check("hero2 specialties with a wrong provider count",
+      sum(counted.get(s) != n for s, n in published.items()), 0, tol=0)
 
-# Hero 2 (Ruling R13): patient exposure is BENEFICIARY-weighted
-# (SUM(Avg_Sbmtd_Chrg x Tot_Benes) / SUM(Tot_Benes) minus the same for
-# Avg_Mdcr_Pymt_Amt -- 04_gold_hero_marts.ipynb cell 5), not service-weighted
-# like Tot_Sbmtd_Chrg/Tot_Mdcr_Pymt_Amt (= Avg_* x Tot_Srvcs). Using the
-# service-weighted measures here would be 41% off (measured for Dermatology:
-# $260.60 vs. published $184.68) while still looking plausible -- this check
-# exists so that error can't ship silently.
-derm = next(r for r in PAYLOAD["nonpar"] if r["specialty"] == "Dermatology")
-check(
-    "hero2 Dermatology participating exposure (bene-weighted)",
-    con.execute("""
-        SELECT (SUM(bw_sbmtd_sum) - SUM(bw_pymt_sum)) / SUM(Tot_Benes_sum)
-        FROM cube_dims WHERE specialty = 'Dermatology' AND is_participating
-    """).fetchone()[0],
-    derm["exp_y"],
-    tol=0.01,
-)
-
-# Hero 4 (Ruling R9): the chargemaster markup ratio needs Tot_Srvcs >= 25 AND
-# provider_tier <> 'Other/Unknown', a ROW-grain predicate no existing cube
-# preserves -- not even cube_full (863,230 cells from 9,660,252 rows). Check
-# a specific published cell from the pre-filtered cube_code_h4.
+# Hero 4: only rows with 25+ services count, which no aggregate can filter afterwards, so it
+# has its own cube.
 check(
     "hero4 markup: 99213 Physician (MD/DO)",
     con.execute("""
@@ -161,35 +115,35 @@ check(
     tol=0.001,
 )
 
-# Hero 5: how many codes pay the physician less in a facility.
-check(
-    "hero5 office-cheaper codes",
-    con.execute("""
-        WITH per_code AS (
-            SELECT hcpcs_cd,
-                   SUM(CASE WHEN place_of_srvc='F' THEN Tot_Mdcr_Pymt_Amt_sum END) AS f_pymt,
-                   SUM(CASE WHEN place_of_srvc='F' THEN Tot_Srvcs_sum END)         AS f_svcs,
-                   SUM(CASE WHEN place_of_srvc='O' THEN Tot_Mdcr_Pymt_Amt_sum END) AS o_pymt,
-                   SUM(CASE WHEN place_of_srvc='O' THEN Tot_Srvcs_sum END)         AS o_svcs
-            FROM cube_code GROUP BY hcpcs_cd
-        )
-        SELECT COUNT(*) FROM per_code
+# Hero 5: how many codes pay the physician less in a facility, and the net difference. The net
+# is what notices a code billed in different units: those pay more in a facility, so the count
+# alone stays right without them.
+fewer, net = con.execute("""
+    WITH per_code AS (
+        SELECT hcpcs_cd,
+               SUM(CASE WHEN place_of_srvc='F' THEN Tot_Mdcr_Pymt_Amt_sum END) AS f_pymt,
+               SUM(CASE WHEN place_of_srvc='F' THEN Tot_Srvcs_sum END)         AS f_svcs,
+               SUM(CASE WHEN place_of_srvc='O' THEN Tot_Mdcr_Pymt_Amt_sum END) AS o_pymt,
+               SUM(CASE WHEN place_of_srvc='O' THEN Tot_Srvcs_sum END)         AS o_svcs,
+               SUM(CASE WHEN place_of_srvc='F' THEN Tot_Bene_Day_Srvcs_sum END) AS f_days,
+               SUM(CASE WHEN place_of_srvc='O' THEN Tot_Bene_Day_Srvcs_sum END) AS o_days
+        FROM cube_code GROUP BY hcpcs_cd
+    ), rates AS (
+        -- Compared at the cent, like the mart: a smaller gap is a tie, not a win for either.
+        SELECT ROUND(f_pymt / f_svcs, 2) AS f, ROUND(o_pymt / o_svcs, 2) AS o, f_svcs
+        FROM per_code
         WHERE f_svcs >= 1000 AND o_svcs >= 1000
-          AND ROUND(f_pymt / f_svcs, 2) < ROUND(o_pymt / o_svcs, 2)
-    """).fetchone()[0],
-    PAYLOAD["site_stats"]["o_gt_f"],
-    # Compared at the cent, like the mart: 5 codes differ by less than that
-    # (81003: $2.1887 vs $2.1903) and are ties, not wins for either setting.
-    tol=0,
-)
+          AND (f_svcs / f_days) / (o_svcs / o_days) BETWEEN 0.2 AND 5
+    )
+    SELECT COUNT(*) FILTER (f < o), SUM((f - o) * f_svcs) FROM rates
+""").fetchone()
+check("hero5 codes paying less in a facility", fewer, PAYLOAD["site_stats"]["o_gt_f"], tol=0)
+check("hero5 net difference ($)", net, PAYLOAD["site_stats"]["net"], tol=1.00)
 
 print()
 if failures:
     print(f"PARITY FAILED: {failures}")
-    # A freshness failure is stale artifacts, not predicate drift, and its own
-    # message already says what to do. Diagnosing it as a missed predicate sent
-    # the last reader looking in the wrong place.
     if [f for f in failures if f != "freshness"]:
-        print("A mart predicate was missed -- see the spec's Predicate parity table.")
+        print("A cube and its Gold mart apply different filters.")
     sys.exit(1)
 print("PARITY PASSED -- cubes reproduce the validated static payload.")

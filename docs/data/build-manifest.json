@@ -1,14 +1,15 @@
 {
   "builder": "pipeline/build_explorer_data.py",
-  "builder_sha256": "cd95d8ad0d2e5cb9d6bf9dcb6502b34c933e4100664f8025fdb32e083abdadf6",
+  "builder_sha256": "d099c6b86a8a1bb4b9385b1540c9ff75995c7a00d26ff9cde742316c301dd233",
   "artifacts": [
     "cohorts",
     "cube_code",
     "cube_code_h4",
     "cube_dims",
     "cube_full",
+    "participation_cells",
     "providers",
     "providers_drug"
   ],
-  "payload_generated": "2026-09-17"
+  "payload_generated": "2026-12-25"
 }

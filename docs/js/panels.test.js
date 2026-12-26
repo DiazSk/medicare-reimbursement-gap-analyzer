@@ -11,8 +11,7 @@
    because both checked values and badges, never the prose under a narrow filter.
 
    Two jobs here:
-   1. PIN the national strings against docs/data.json. Static mode's prose is
-      quoted by the README and the article draft; it must not drift.
+   1. Check the national sentences say what docs/data.json says.
    2. Exercise the 1-cohort and 0-cohort branches, which only a human clicking
       through filters on a live page could otherwise reach.
 
@@ -55,9 +54,11 @@ test("hero 1 leads with the adjustment rate, because dollars only rank state siz
   // The page used to headline "a spread of $245.7M attributable to location". That is
   // NY's total minus OH's total: it grows with how much care a state delivers.
   const s = R.hero1Read(nationalSorted());
-  assert.match(s, /AK providers 19\.8% more than the standardized amount/);
-  assert.match(s, /AR providers 6\.0% less/);
-  assert.match(s, /NY \(\$205\.9M above\) and OH \(\$39\.8M below\)/);
+  const rows = nationalSorted(), hi = rows[0], lo = rows[rows.length - 1];
+  const pct = (v) => (Math.abs(v) * 100).toFixed(1) + "%";
+  assert.ok(s.includes(`${hi.state} providers ${pct(hi.rate)} more than the standardized amount`));
+  assert.ok(s.includes(`${lo.state} providers ${pct(lo.rate)} less`));
+  assert.match(s, /extremes are [A-Z]{2} \(\$[\d.]+M above\) and [A-Z]{2} \(\$[\d.]+M below\)/);
   assert.match(s, /scale with how much care a state delivers/);
   assert.doesNotMatch(s, /spread/);
   assert.doesNotMatch(s, /-\$/);
@@ -130,80 +131,76 @@ test("hero 1's ramp chip degrades at one and zero cohorts", () => {
 
 /* ── hero 2 ──────────────────────────────────────────────────────────────── */
 
-test("hero 2 calls its metric a list-price gap and never says what patients pay", () => {
-  // The metric is submitted charge minus Medicare payment. Nobody is billed that:
-  // the patient's share is allowed minus paid. The page used to conclude from this
-  // that "patients pay less", and to count non-participating PROVIDERS from a flag
-  // CMS sets per provider x procedure x setting.
-  const v = nationalView(), s = R.hero2Read(v);
-  assert.match(s, /Of 36 specialties/);
-  assert.match(s, /31 show a smaller billed-minus-paid gap/);
-  assert.match(s, /does not mean patients pay less/);
-  for (const t of [s, R.hero2Caveat(v)]) {
-    assert.doesNotMatch(t, /1,130|0\.096%|exposure/);
-  }
-  assert.match(R.hero2Caveat(v), /11 providers measured against 20,699/);
-  assert.match(R.hero2Caveat(v), /only the 7 specialties with at least 30/);
+const share = (v) => (v * 100).toFixed(1) + "%";
+
+test("hero 2 reports the unpaid share on both sides and never says what patients pay", () => {
+  const v = nationalView(), st = v.nonparStats, s = R.hero2Read(v), c = R.hero2Caveat(v);
+  assert.ok(s.includes(`${share(st.share_n)} of the allowed amount unpaid`));
+  assert.ok(s.includes(`been ${share(st.share_y)}`));
+  assert.match(s, /does not show who paid it/);
+  assert.ok(c.includes(`only ${st.measurable} of the ${st.specialties_compared} specialties`));
+  for (const t of [s, c]) assert.doesNotMatch(t, /patients pay|exposure|NaN|undefined/);
 });
 
-// The canonical guardrail case, as the live view returns it for one specialty.
-const orthoView = () => {
-  const d = DATA.nonpar.find(r => r.specialty === "Orthopedic Surgery");
-  return {
-    nonpar: [d],
-    nonparStats: { specialties_compared: 1, positive: 1, negative: 0, measurable: 0,
-      min_nonpar_providers: 30 },
-    kpi: DATA.kpi,
-  };
+const oneSpecialty = (over) => {
+  const d = Object.assign({ specialty: "Orthopedic Surgery", share_n: 0.31, share_y: 0.27, gap: 0.04,
+    cells: 9, allowed: 5e4, n_y: 20699, n_n: 11, measurable: false }, over);
+  return { nonpar: [d], kpi: DATA.kpi, nonparStats: { specialties_compared: 1, cells: d.cells,
+    measurable: Number(d.measurable), min_nonpar_providers: 30, allowed: d.allowed,
+    share_n: d.share_n, share_y: d.share_y } };
 };
 
 test("hero 2 at one specialty describes that specialty, not a distribution of one", () => {
-  const s = R.hero2Read(orthoView());
-  assert.doesNotMatch(s, /Of 1 specialties/);
-  assert.doesNotMatch(s, /\b0 show\b/);
-  // It must not keep asserting a population-level explanation with no instances.
-  assert.doesNotMatch(s, /the opposite of the expected direction/);
-  assert.match(s, /In Orthopedic Surgery/);
-  assert.match(s, /2223\.2% LARGER/);
-  assert.match(s, /11 providers with non-participating records measured against 20,699/);
-  assert.match(s, /list price, not a patient's bill/);
-  assert.doesNotMatch(s, /exposure|1,130/);
+  const s = R.hero2Read(oneSpecialty());
+  assert.doesNotMatch(s, /across 1 specialties/);
+  assert.match(s, /in Orthopedic Surgery, 31\.0% .* against 27\.0%/);
+  assert.match(s, /11 providers with non-participating records and 9 matched services/);
+  assert.match(R.hero2Read(oneSpecialty({ n_n: 1, cells: 1 })), /1 provider with .* 1 matched service\./);
 });
 
-test("hero 2's caveat at one thin specialty explains the badge, not a chart threshold", () => {
-  const s = R.hero2Caveat(orthoView());
-  // The national wording claimed "only the 0 specialties with at least 30 … are
-  // charted" while one was in fact charted, faded.
-  assert.doesNotMatch(s, /are charted/);
-  assert.match(s, /Why it is badged/);
-  assert.match(s, /11 providers with non-participating records/);
-  assert.match(s, /30 is the floor/);
-  assert.match(s, /shown faded and labelled rather than hidden/);
-});
-
-test("hero 2's caveat at one reliable specialty says why it is NOT badged", () => {
-  const d = DATA.nonpar.find(r => r.specialty === "Dermatology");
-  const v = { nonpar: [d], kpi: DATA.kpi,
-    nonparStats: { specialties_compared: 1, positive: 0, negative: 1, measurable: 1,
-      min_nonpar_providers: 30 } };
-  assert.match(R.hero2Caveat(v), /Why it is not badged/);
-  assert.match(R.hero2Read(v), /In Dermatology.*SMALLER/);
+test("hero 2's caveat explains the badge a single specialty does or does not wear", () => {
+  const thin = R.hero2Caveat(oneSpecialty());
+  assert.match(thin, /Why it is badged: 11 providers/);
+  assert.match(thin, /30 is the floor/);
+  assert.match(thin, /shown hollow and labelled rather than hidden/);
+  assert.match(R.hero2Caveat(oneSpecialty({ n_n: 56, measurable: true })), /Why it is not badged/);
 });
 
 test("hero 2 with nothing to compare says so and drops the caveat", () => {
   const v = { nonpar: [], kpi: DATA.kpi,
-    nonparStats: { specialties_compared: 0, positive: 0, negative: 0, measurable: 0,
-      min_nonpar_providers: 30 } };
-  assert.match(R.hero2Read(v), /No specialty in this filter has both kinds of record/);
+    nonparStats: { specialties_compared: 0, measurable: 0, min_nonpar_providers: 30 } };
+  assert.match(R.hero2Read(v), /No service in this filter has both kinds of record/);
   assert.equal(R.hero2Caveat(v), "");
+});
+
+/* ── trend ───────────────────────────────────────────────────────────────── */
+
+test("each trend prediction is judged by the threshold written down before the run", () => {
+  const year = (y, np, gini, cover) => ({ year: y, np_visit_share: np, pa_visit_share: 0.08,
+    drug_gini: gini, coverage_pymt: cover });
+  const verdicts = (...rows) => R.trendVerdicts(rows).map((v) => v.held);
+  assert.deepEqual(verdicts(year(2020, .10, .900, .80), year(2021, .11, .910, .82), year(2022, .12, .919, .81)),
+    [true, true, true]);
+  // A dip in the middle, a Gini that moved .021, and coverage that swung 4 points.
+  assert.deepEqual(verdicts(year(2020, .10, .900, .80), year(2021, .09, .910, .84), year(2022, .12, .921, .81)),
+    [false, false, false]);
+});
+
+test("the trend sentence says which predictions were wrong", () => {
+  const s = R.trendRead(DATA.trend), v = R.trendVerdicts(DATA.trend);
+  assert.equal((s.match(/: held,/g) || []).length, v.filter((x) => x.held).length);
+  assert.equal((s.match(/: wrong,/g) || []).length, v.filter((x) => !x.held).length);
+  assert.doesNotMatch(s, /NaN|undefined/);
 });
 
 /* ── hero 3 ──────────────────────────────────────────────────────────────── */
 
 test("hero 3 national prose names billing providers, not prescribers", () => {
+  const k = DATA.kpi;
   assert.equal(R.hero3Read(nationalView()),
-    "Reading it: across 221,364 providers who billed at least one drug code, the top 1% of "
-    + "them account for 48.9% of it, and the top 10% for 86.6%. A Gini of 0.906 is "
+    `Reading it: across ${k.n_drug_providers.toLocaleString("en-US")} providers who billed at least `
+    + `one drug code, the top 1% of them account for ${share(k.lorenz_top1)} of it, and the top 10% `
+    + `for ${share(k.lorenz_top10)}. A Gini of ${k.gini} is `
     + "extreme concentration — for scale, US household income sits near 0.49. Much of this "
     + "is structural: infusion-heavy specialties buy and bill expensive biologics, so a few "
     + "practices carry enormous drug volume legitimately.");

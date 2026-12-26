@@ -57,8 +57,8 @@ test("every plate carries exactly one caption", () => {
   }
 });
 
-test("plate numerals are unique and cover I..VIII with no gaps", () => {
-  const ORDER = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
+test("plate numerals are unique and cover I..IX with no gaps", () => {
+  const ORDER = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"];
   const got = CAPS.map((c) => c.numeral);
   assert.deepEqual(got, ORDER.slice(0, got.length),
     "plate numbers are literal text, so a reordered or duplicated plate shows up here");
@@ -73,8 +73,8 @@ test("every caption names a unit", () => {
 
 test("every Gold mart named in a caption is actually loaded by the publisher", () => {
   const pub = read("pipeline/publish_dashboard.py");
-  const marts = CAPS.flatMap((c) => c.codes).filter((n) => n.startsWith("gold_hero_"));
-  assert.ok(marts.length >= 5, `expected the five hero marts, found ${marts.length}`);
+  const marts = CAPS.flatMap((c) => c.codes).filter((n) => n.startsWith("gold_"));
+  assert.ok(marts.length >= 6, `expected five hero marts and the trend, found ${marts.length}`);
   for (const mart of new Set(marts)) {
     assert.ok(pub.includes(mart),
       `caption names mart "${mart}" but publish_dashboard.py never loads it`);
@@ -101,7 +101,7 @@ test("every notebook cell a caption cites exists and builds the mart it is cited
       `Pl. ${c.numeral} cites ${nbName} cell ${idx}, which is a ${cell.cell_type} cell, not code`);
 
     const src = cell.source.join("");
-    const mart = c.codes.find((n) => n.startsWith("gold_hero_"));
+    const mart = c.codes.find((n) => n.startsWith("gold_"));
     assert.ok(src.includes(mart),
       `Pl. ${c.numeral} cites ${nbName} cell ${idx} as the source of "${mart}", ` +
       `but that cell never mentions it -- a cell was probably inserted above it`);

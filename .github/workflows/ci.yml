@@ -44,7 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: unit, tests: notebooks/tests/test_transforms.py }
+          - { part: unit, tests: notebooks/tests/test_transforms.py notebooks/tests/test_storage.py }
           - { part: data quality, tests: notebooks/tests/test_dq.py }
           - { part: end to end, tests: notebooks/tests/test_end_to_end.py }
     steps:

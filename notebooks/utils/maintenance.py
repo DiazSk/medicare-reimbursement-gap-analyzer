@@ -1,6 +1,6 @@
 """Delta table maintenance, gated for local runs."""
 
-from .paths import LOCAL_MODE
+from .paths import CATALOG_MODE, LOCAL_MODE
 
 
 def optimize_zorder(spark, path: str, *columns: str) -> None:
@@ -20,5 +20,6 @@ def optimize_zorder(spark, path: str, *columns: str) -> None:
     if LOCAL_MODE:
         print(f"Local mode — skipping OPTIMIZE ZORDER BY ({cols}) on {path}")
         return
-    spark.sql(f"OPTIMIZE delta.`{path}` ZORDER BY ({cols})")
+    target = path if CATALOG_MODE else f"delta.`{path}`"
+    spark.sql(f"OPTIMIZE {target} ZORDER BY ({cols})")
     print(f"OPTIMIZE ZORDER BY ({cols}) complete → {path}")

@@ -34,6 +34,19 @@ def test_releases_finds_both_files_by_data_year_and_ignores_other_datasets():
         ("geography_service", 2024): "g24"}
 
 
+def test_the_latest_year_needs_both_files():
+    both = [(name, year) for name in ingest.TITLES for year in (2023, 2024)]
+    assert ingest.latest_year([*both, ("provider_service", 2025)]) == 2024
+
+
+def test_news_names_new_and_republished_releases_only():
+    published = {"provider_service 2023": "p23", "provider_service 2024": "p24"}
+    cms = {("provider_service", 2019): {"url": "p19"}, ("provider_service", 2023): {"url": "p23-v2"},
+           ("provider_service", 2024): {"url": "p24"}, ("provider_service", 2025): {"url": "p25"}}
+    assert ingest.news(cms, published) == ["provider_service 2023: republished, p23-v2",
+                                           "provider_service 2025: new, p25"]
+
+
 @pytest.mark.parametrize("text, rows", [("a,b\n1,2\n3,4\n", 2), ("a,b\n1,2\n3,4", 2), ("a,b\n", 0)])
 def test_rows_are_counted_with_or_without_a_final_newline(tmp_path, text, rows):
     assert ingest.profile(write(tmp_path, text))[1] == rows
@@ -71,8 +84,9 @@ def cms(tmp_path, monkeypatch):
     return state
 
 
-def fetch(root, url="http://cms/v1/f.csv"):
-    ingest.fetch(root, "provider_service", 2024, {"url": url, "api": "x", "modified": None}, HEADER)
+def fetch(root, url="http://cms/v1/f.csv", held=None):
+    ingest.fetch(root, "provider_service", 2024, {"url": url, "api": "x", "modified": None}, HEADER,
+                 held)
     return root / "landing" / "provider_service" / "2024"
 
 
@@ -90,9 +104,8 @@ def test_a_republished_year_replaces_the_old_file(tmp_path, cms):
     assert cms["downloads"] == 2
 
 
-def test_a_release_already_in_bronze_is_skipped(tmp_path, cms, monkeypatch):
-    monkeypatch.setattr(ingest, "loaded_url", lambda *a: "http://cms/v1/f.csv")
-    fetch(tmp_path)
+def test_a_release_already_in_bronze_is_skipped(tmp_path, cms):
+    fetch(tmp_path, held="http://cms/v1/f.csv")
     assert cms["downloads"] == 0
 
 

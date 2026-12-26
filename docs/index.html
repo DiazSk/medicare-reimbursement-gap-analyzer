@@ -382,7 +382,7 @@
 <script src="js/tip.js?v=4383b651"></script>
 <!-- engine.js and live.js load before the boot script rather than after it, so
      the toggle can bind window.MD.live at parse time instead of lazily. -->
-<script src="js/engine.js?v=42f6e394"></script>
+<script src="js/engine.js?v=b020af16"></script>
 <script src="js/live.js?v=b790c27f"></script>
 <script src="js/permalink.js?v=d30e8b24"></script>
 <script>
@@ -401,7 +401,7 @@ function fillSelect(el, values, allLabel) {
 }
 
 /* Maps the static payload's snake_case keys onto the renderers' view shape.
-   Task 8 adds a second adapter that produces the same shape from SQL results,
+   live.js has a second adapter that produces the same shape from SQL results,
    which is why the renderers never see either source directly. */
 function viewFromPayload() {
   return {

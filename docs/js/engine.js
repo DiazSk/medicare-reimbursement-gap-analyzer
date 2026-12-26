@@ -149,7 +149,7 @@
        per-beneficiary colour scale and every cohort count in a tooltip.
      - A DECIMAL(p,s) column carries a scale Arrow does not apply, so reading the
        limbs alone turns 123.45 into 12345 and a bare SQL `1.5` into 15. Nothing
-       in the seven committed artifacts is a scaled decimal, but Task 10 adds a
+       in the committed artifacts is a scaled decimal, but explore.html has a
        visitor-writable SQL box, which makes both that and values past 2^53
        reachable by design -- hence the scale comes off the schema rather than
        being assumed to be zero.

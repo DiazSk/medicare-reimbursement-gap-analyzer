@@ -327,8 +327,7 @@ test("rampInk degrades to the dark-fill ink past the end of the ramp", () => {
 });
 
 test("mountSvg dispatches to the named renderer", () => {
-  // Task 7's cNonParAbs needs dumbbellPlot to get the same width injection as
-  // dotPlot; a helper hard-wired to dotPlot would re-open the footgun it closes.
+  // dumbbellPlot needs the same width injection as dotPlot; a helper hard-wired to dotPlot would re-open the footgun it closes.
   const calls = [];
   const realSvg = global.window.MD.svg;
   global.window.MD.svg = Object.assign({}, realSvg, {

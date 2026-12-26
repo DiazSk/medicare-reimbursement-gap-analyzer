@@ -1,7 +1,7 @@
 // Run: node --test docs/js/*.test.js   (the directory form is broken on Node 24)
 /* Tripwire on explore.js's SQL builder.
 
-   Task 8's review found that untested SQL let a known-wrong table name pass every
+   Untested SQL once let a known-wrong table name pass every
    check (see live.test.js's header). buildSql is the equivalent risk here: it is
    the only thing standing between a visitor's pivot choice and a query DuckDB
    actually runs, and a slipped AVG(ratio) or an unescaped filter value would look
@@ -69,7 +69,7 @@ test("a filter value containing an apostrophe is escaped", () => {
 
 test("ratio measures carry a service-volume column; additive measures do not", () => {
   const { buildSql } = load();
-  // Fix round 1: a ratio measure at a fine grain can legitimately divide two
+  // A ratio measure at a fine grain can legitimately divide two
   // tiny sums (one rare procedure code, a near-zero allowed amount) into a
   // huge but correct value. The project's rule is explain, never suppress
   // (hero 2's badgeH2 precedent), so the row's service volume rides along.
@@ -122,7 +122,7 @@ test("chart label qualifies with cols so repeated rows values are distinguishabl
 });
 
 /* ── run()'s stale-response guard ──────────────────────────────────────────
-   Fix round 2, F2: run() paints unconditionally when its query resolves, so a
+   run() paints unconditionally when its query resolves, so a
    slow response landing after a faster, newer one used to overwrite the
    table with stale data. The fix is the same monotonic-counter shape as
    live.js's renderSeam. Exercising it needs a minimal DOM, since run() (unlike
@@ -210,10 +210,10 @@ test("a slow query that errors after a fast success does not overwrite the statu
   }
 });
 
-/* Task 10: the SQL box. isReadOnly and wrapForCap are the two pieces of string
+/* The SQL box. isReadOnly and wrapForCap are the two pieces of string
    logic standing between a visitor's free-form query and what DuckDB actually
-   runs -- see the controller notes' item 4 (stacked statements) and item 3
-   (the row cap must bound the fetch, not just the render). */
+   runs: no stacked statements, and the row cap must bound the fetch, not just
+   the render. */
 
 test("isReadOnly accepts a bare SELECT and a bare WITH", () => {
   const { isReadOnly } = load();
@@ -265,8 +265,8 @@ test("wrapForCap drops a trailing semicolon before wrapping", () => {
   assert.match(sql, /^WITH __sql_box AS \(SELECT 1\) SELECT \* FROM __sql_box LIMIT 5001$/);
 });
 
-/* Fix round 1 (Task 10 review F1/F2): isReadOnly and wrapForCap each did
-   their own ad-hoc trimming and disagreed with each other. These tests check
+/* isReadOnly and wrapForCap once each did their own ad-hoc trimming and
+   disagreed with each other. These tests check
    the AGREEMENT property that broke -- both functions must treat the same
    input the same way -- not just each function in isolation, which is what
    let the drift through the first time. The real correctness claim (that the
